@@ -83,6 +83,7 @@ describe("applyThreadDetailEvent", () => {
         payload: {
           threadId: ThreadId.make("thread-2"),
           projectId: ProjectId.make("project-1"),
+          sourceThreadId: ThreadId.make("thread-source"),
           title: "New Thread",
           modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
           runtimeMode: "full-access",
@@ -97,10 +98,36 @@ describe("applyThreadDetailEvent", () => {
       expect(result.kind).toBe("updated");
       if (result.kind === "updated") {
         expect(result.thread.id).toBe("thread-2");
+        expect(result.thread.sourceThreadId).toBe("thread-source");
         expect(result.thread.title).toBe("New Thread");
         expect(result.thread.branch).toBe("main");
         expect(result.thread.messages).toEqual([]);
         expect(result.thread.session).toBeNull();
+      }
+
+      const withoutSource = applyThreadDetailEvent(baseThread, {
+        ...baseEventFields,
+        sequence: 2,
+        occurredAt: "2026-04-01T02:00:00.000Z",
+        aggregateKind: "thread",
+        aggregateId: ThreadId.make("thread-3"),
+        type: "thread.created",
+        payload: {
+          threadId: ThreadId.make("thread-3"),
+          projectId: ProjectId.make("project-1"),
+          title: "Another Thread",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: "2026-04-01T02:00:00.000Z",
+          updatedAt: "2026-04-01T02:00:00.000Z",
+        },
+      });
+      expect(withoutSource.kind).toBe("updated");
+      if (withoutSource.kind === "updated") {
+        expect(withoutSource.thread.sourceThreadId).toBeNull();
       }
     });
   });
