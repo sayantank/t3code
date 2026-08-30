@@ -393,6 +393,46 @@ function AgentBrowserAccessSetting() {
   );
 }
 
+function AgentThreadOrchestrationSetting() {
+  const settings = usePrimarySettings();
+  const updateSettings = useUpdatePrimarySettings();
+
+  return (
+    <SettingsRow
+      {...searchableSetting("agent-thread-orchestration")}
+      description="Let agents start new threads, including in other projects and fresh worktrees, through the start_thread tool. Off by default."
+      status={
+        settings.enableAgentThreadOrchestration
+          ? undefined
+          : "Applies to sessions started from now on; a running agent keeps the ability it was given."
+      }
+      resetAction={
+        settings.enableAgentThreadOrchestration !==
+        DEFAULT_UNIFIED_SETTINGS.enableAgentThreadOrchestration ? (
+          <SettingResetButton
+            label="agent thread orchestration"
+            onClick={() =>
+              updateSettings({
+                enableAgentThreadOrchestration:
+                  DEFAULT_UNIFIED_SETTINGS.enableAgentThreadOrchestration,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.enableAgentThreadOrchestration}
+          onCheckedChange={(checked) =>
+            updateSettings({ enableAgentThreadOrchestration: Boolean(checked) })
+          }
+          aria-label="Allow agent thread orchestration"
+        />
+      }
+    />
+  );
+}
+
 function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled: boolean }) {
   const autoShow = useClientSettings((settings) => settings.browserAutoShowFloatingPreview);
   const updateSettings = useUpdatePrimarySettings();
@@ -468,9 +508,10 @@ export function IntegrationsSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="browser" title="Browser">
-        {/* Server-authoritative, so it stays editable on every client and sits
+        {/* Server-authoritative controls stay editable on every client and sit
             outside the block covering the desktop-only defaults. */}
         <AgentBrowserAccessSetting />
+        <AgentThreadOrchestrationSetting />
         {previewDefaultsDisabled ? (
           <DesktopOnlyBrowserDefaults>{previewDefaults}</DesktopOnlyBrowserDefaults>
         ) : (
