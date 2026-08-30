@@ -7,6 +7,7 @@ import {
   ClientSettingsPatch,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_UNIFIED_SETTINGS,
   defaultEnabledForDriver,
   resolveProviderInstanceEnabled,
   ServerSettings,
@@ -290,6 +291,20 @@ describe("ServerSettings worktree defaults", () => {
     expect(
       decodeServerSettingsPatch({ newWorktreesStartFromOrigin: false }).newWorktreesStartFromOrigin,
     ).toBe(false);
+  });
+});
+
+describe("ServerSettings agent thread orchestration", () => {
+  it("defaults off for legacy configs and unified settings", () => {
+    expect(decodeServerSettings({}).enableAgentThreadOrchestration).toBe(false);
+    expect(DEFAULT_UNIFIED_SETTINGS.enableAgentThreadOrchestration).toBe(false);
+  });
+
+  it("accepts orchestration updates", () => {
+    expect(
+      decodeServerSettingsPatch({ enableAgentThreadOrchestration: true })
+        .enableAgentThreadOrchestration,
+    ).toBe(true);
   });
 });
 

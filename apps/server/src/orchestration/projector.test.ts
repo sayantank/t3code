@@ -56,6 +56,7 @@ describe("orchestration projector", () => {
           payload: {
             threadId: "thread-1",
             projectId: "project-1",
+            sourceThreadId: "thread-source",
             title: "demo",
             modelSelection: {
               provider: ProviderDriverKind.make("codex"),
@@ -76,6 +77,7 @@ describe("orchestration projector", () => {
       {
         id: "thread-1",
         projectId: "project-1",
+        sourceThreadId: "thread-source",
         title: "demo",
         modelSelection: {
           instanceId: "codex",
@@ -102,6 +104,37 @@ describe("orchestration projector", () => {
         session: null,
       },
     ]);
+
+    const withoutSource = await Effect.runPromise(
+      projectEvent(
+        next,
+        makeEvent({
+          sequence: 2,
+          type: "thread.created",
+          aggregateKind: "thread",
+          aggregateId: "thread-2",
+          occurredAt: now,
+          commandId: "cmd-thread-create-without-source",
+          payload: {
+            threadId: "thread-2",
+            projectId: "project-1",
+            title: "second demo",
+            modelSelection: {
+              provider: ProviderDriverKind.make("codex"),
+              model: "gpt-5-codex",
+            },
+            runtimeMode: "full-access",
+            branch: null,
+            worktreePath: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        }),
+      ),
+    );
+    expect(
+      withoutSource.threads.find((thread) => thread.id === "thread-2")?.sourceThreadId,
+    ).toBeNull();
   });
 
   it("fails when event payload cannot be decoded by runtime schema", async () => {

@@ -73,6 +73,10 @@ describe("searchSettings", () => {
   it("serves anchor props to panels from the catalog", () => {
     expect(searchableSetting("word-wrap")).toEqual({ id: "word-wrap", title: "Word wrap" });
     expect(searchableSetting("archive")).toEqual({ id: "archive", title: "Archived threads" });
+    expect(searchableSetting("agent-thread-orchestration")).toEqual({
+      id: "agent-thread-orchestration",
+      title: "Agent thread orchestration",
+    });
   });
 
   it("routes appearance settings to their current section", () => {

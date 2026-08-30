@@ -72,6 +72,7 @@ async function createOrchestrationSystem() {
   return {
     engine,
     readModel: () => runtime.runPromise(snapshotQuery.getSnapshot()),
+    shellSnapshot: () => runtime.runPromise(snapshotQuery.getShellSnapshot()),
     run: <A, E>(effect: Effect.Effect<A, E>) => runtime.runPromise(effect),
     dispose: () => runtime.dispose(),
   };
@@ -299,6 +300,56 @@ describe("OrchestrationEngine", () => {
     const readModelA = await system.readModel();
     const readModelB = await system.readModel();
     expect(readModelB).toEqual(readModelA);
+    await system.dispose();
+  });
+
+  it("carries sourceThreadId into full and shell thread read models", async () => {
+    const createdAt = now();
+    const system = await createOrchestrationSystem();
+    const { engine } = system;
+    const threadId = ThreadId.make("thread-spawned");
+    const sourceThreadId = ThreadId.make("thread-source-other-project");
+
+    await system.run(
+      engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-project-spawned-create"),
+        projectId: asProjectId("project-spawned"),
+        title: "Spawned project",
+        workspaceRoot: "/tmp/project-spawned",
+        defaultModelSelection: null,
+        createdAt,
+      }),
+    );
+    await system.run(
+      engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-thread-spawned-create"),
+        threadId,
+        projectId: asProjectId("project-spawned"),
+        sourceThreadId,
+        title: "Spawned thread",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-codex",
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: null,
+        createdAt,
+      }),
+    );
+
+    const readModel = await system.readModel();
+    const shellSnapshot = await system.shellSnapshot();
+    expect(readModel.threads.find((thread) => thread.id === threadId)?.sourceThreadId).toBe(
+      sourceThreadId,
+    );
+    expect(shellSnapshot.threads.find((thread) => thread.id === threadId)?.sourceThreadId).toBe(
+      sourceThreadId,
+    );
+
     await system.dispose();
   });
 

@@ -25,6 +25,7 @@ import * as ServerSettingsModule from "./serverSettings.ts";
 
 const decodeSettingsPatch = Schema.decodeUnknownEffect(ServerSettingsPatch);
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
+const decodeServerSettingsJson = Schema.decodeEffect(Schema.fromJsonString(ServerSettings));
 
 const makeServerSettingsLayer = () =>
   ServerSettingsModule.layer.pipe(
@@ -156,7 +157,29 @@ it.layer(NodeServices.layer)("server settings", (it) => {
           },
         },
       );
+
+      assert.deepEqual(yield* decodeSettingsPatch({ enableAgentThreadOrchestration: true }), {
+        enableAgentThreadOrchestration: true,
+      });
     }),
+  );
+
+  it.effect("persists agent thread orchestration updates", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+
+      const next = yield* serverSettings.updateSettings({
+        enableAgentThreadOrchestration: true,
+      });
+      const persisted = yield* decodeServerSettingsJson(
+        yield* fileSystem.readFileString(serverConfig.settingsPath),
+      );
+
+      assert.isTrue(next.enableAgentThreadOrchestration);
+      assert.isTrue(persisted.enableAgentThreadOrchestration);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
   it.effect(

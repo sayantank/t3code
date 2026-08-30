@@ -543,6 +543,10 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.enableAgentBrowserAccess !== DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess
         ? ["Agent browser access"]
         : []),
+      ...(settings.enableAgentThreadOrchestration !==
+      DEFAULT_UNIFIED_SETTINGS.enableAgentThreadOrchestration
+        ? ["Agent thread orchestration"]
+        : []),
     ],
     [
       isTextGenerationModelDirty,
@@ -553,6 +557,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       settings.browserAutoShowFloatingPreview,
       settings.appearanceContrast,
       settings.enableAgentBrowserAccess,
+      settings.enableAgentThreadOrchestration,
       settings.confirmQuit,
       settings.confirmThreadArchive,
       settings.confirmThreadDelete,
@@ -688,6 +693,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       // name, so a user restoring defaults is told the agent regains access
       // rather than discovering it later.
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
+      enableAgentThreadOrchestration: DEFAULT_UNIFIED_SETTINGS.enableAgentThreadOrchestration,
     });
     onRestored?.();
   }, [
