@@ -446,6 +446,82 @@ describe("OrchestrationEngine", () => {
     await system.dispose();
   });
 
+  it("rejects turn start on an archived thread without projecting pending work", async () => {
+    const system = await createOrchestrationSystem();
+    const { engine } = system;
+    const createdAt = now();
+    const threadId = ThreadId.make("thread-archived-turn");
+    const turnStartCommand = {
+      type: "thread.turn.start" as const,
+      commandId: CommandId.make("cmd-thread-archived-turn-start"),
+      threadId,
+      message: {
+        messageId: asMessageId("msg-thread-archived-turn"),
+        role: "user" as const,
+        text: "This must not be sent",
+        attachments: [],
+      },
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      runtimeMode: "full-access" as const,
+      createdAt,
+    };
+
+    await system.run(
+      engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-project-archived-turn-create"),
+        projectId: asProjectId("project-archived-turn"),
+        title: "Archived turn project",
+        workspaceRoot: "/tmp/project-archived-turn",
+        defaultModelSelection: null,
+        createdAt,
+      }),
+    );
+    await system.run(
+      engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-thread-archived-turn-create"),
+        threadId,
+        projectId: asProjectId("project-archived-turn"),
+        title: "Archived turn thread",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5-codex",
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: null,
+        createdAt,
+      }),
+    );
+    await system.run(
+      engine.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("cmd-thread-archived-turn-archive"),
+        threadId,
+      }),
+    );
+
+    const error = await system.run(engine.dispatch(turnStartCommand).pipe(Effect.flip));
+    expect(error._tag).toBe("OrchestrationCommandInvariantError");
+    if (error._tag === "OrchestrationCommandInvariantError") {
+      expect(error.commandType).toBe("thread.turn.start");
+      expect(error.detail).toBe(
+        "Thread 'thread-archived-turn' is already archived and cannot handle command 'thread.turn.start'.",
+      );
+    }
+
+    const thread = (await system.readModel()).threads.find((entry) => entry.id === threadId);
+    expect(thread?.messages).toEqual([]);
+    expect(thread?.latestTurn).toBeNull();
+
+    const replayError = await system.run(engine.dispatch(turnStartCommand).pipe(Effect.flip));
+    expect(replayError._tag).toBe("OrchestrationCommandPreviouslyRejectedError");
+
+    await system.dispose();
+  });
+
   it("replays append-only events from sequence", async () => {
     const system = await createOrchestrationSystem();
     const { engine } = system;
