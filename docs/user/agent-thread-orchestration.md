@@ -41,8 +41,32 @@ worktrees created in the interface. The **New worktrees start from origin** sett
 The parent agent receives the new thread's ID and a relative link path as soon as the first turn
 has been saved and queued. It does not wait for the child agent to finish.
 
-The child thread appears in the sidebar on every connected device. You can use it while the
-parent continues its own work.
+You can use the child thread while the parent continues its own work. On web and desktop it does
+not get its own sidebar entry: it shows in the parent's **Threads** tab, and the parent's sidebar
+entry gains a `↳` marker counting the threads it started. On mobile it appears in the thread list
+like any other thread.
+
+## See the thread family
+
+The **Threads** tab in the right panel shows the thread that started the one you are reading and
+every thread started from it, however deep the chain runs. Open it from the right panel's surface
+launcher, by pressing `R` while that launcher is on screen, or with **Show thread family** in the
+command palette.
+
+Threads appear in the order they were started, indented under the thread that started them. Each
+one names its project, its title, and its branch, with the number of a linked pull request. A
+thread that is working or waiting on an approval or on your input says so where the others show
+when they were last used. Select any thread to open it.
+
+Archiving or deleting a thread does not disconnect the threads it started. It keeps its place in
+the family, dimmed and marked **Archived** or **Deleted**, with everything below it still attached.
+A row reads **Archived or deleted** when the environment did not say which of the two happened.
+
+An archived thread opens read-only: you can read its history, but the composer stays closed, the
+timeline offers no way to revert a checkpoint, and dropped files and terminal selections are
+refused until you press **Unarchive** on the banner above it. A deleted thread is only a
+placeholder, so there is nothing to open. Neither is an archived thread on an environment whose
+server is too old to serve archived history, nor a row marked **Archived or deleted**.
 
 ## Approvals
 

@@ -22,6 +22,20 @@ If reordering is unavailable for one environment, update the T3 Code server runn
 environment. Older servers can still pin and unpin threads, but do not understand synced ordering;
 their pinned threads keep the default newest-first order below the ones you have arranged.
 
+## Threads an agent started
+
+When an agent starts a thread of its own, that thread does not get its own sidebar entry. The
+thread that started it shows a `↳` marker counting every thread folded under it, however deep the
+chain runs, and a colored dot when one of them is working or waiting on you.
+
+Open a started thread from the **Threads** tab of the thread that started it, by searching the
+sidebar for its title, or from the command palette. Pin one (`mod+shift+p` while it is open) to
+give it an entry of its own. The thread you have open always has an entry.
+
+Archiving or deleting a thread in the middle of a chain does not scatter the rest of it. A started
+thread stays folded under the nearest thread above it that is still in the list, and that thread's
+`↳` count keeps counting it. It only gets an entry of its own when nothing above it is left.
+
 ## Environment artwork
 
 Dev and Nightly environments can identify themselves with artwork at the top of the sidebar and in

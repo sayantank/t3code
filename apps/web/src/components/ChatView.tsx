@@ -168,6 +168,7 @@ import { PullRequestDetailGhost } from "./pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "./pullRequest/PullRequestsUnavailableState";
 import { RightPanelTabs, type PullRequestTabStatus } from "./RightPanelTabs";
 import { AgentsPanel } from "./AgentsPanel";
+import { ThreadsPanel } from "./ThreadsPanel";
 import {
   deriveAgentPanelModel,
   foldSubagentActivities,
@@ -178,6 +179,7 @@ import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings"
 import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
 import {
   AlarmClockIcon,
+  ArchiveIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
   GitBranchIcon,
@@ -356,6 +358,7 @@ import {
   readFileAsDataUrl,
   reconcileMountedTerminalThreadIds,
   resolveBackgroundDraftWorkspaceOptions,
+  resolveComposerReadOnlyReason,
   resolveDraftHeroState,
   resolveThreadMetadataUpdateForNextTurn,
   resolveSendEnvMode,
@@ -1273,7 +1276,7 @@ function ChatViewContent(props: ChatViewProps) {
   const threadSyncPhase = routeKind === "server" ? (props.threadSyncPhase ?? null) : null;
   const threadDetailLoading = threadSyncPhase === "loading";
   const handleNewThread = useNewThreadHandler();
-  const { settleThread, pinThread, unpinThread } = useThreadActions();
+  const { settleThread, pinThread, unpinThread, unarchiveThread } = useThreadActions();
   const routeThreadRef = useMemo(
     () => scopeThreadRef(environmentId, threadId),
     [environmentId, threadId],
@@ -3467,6 +3470,10 @@ function ChatViewContent(props: ChatViewProps) {
     if (!activeThreadRef) return;
     useRightPanelStore.getState().open(activeThreadRef, "agents");
   }, [activeThreadRef]);
+  const addThreadsSurface = useCallback(() => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().open(activeThreadRef, "threads");
+  }, [activeThreadRef]);
   const openFileSurface = useCallback(
     (relativePath: string) => {
       if (!activeThreadRef || !activeProject) return;
@@ -4572,6 +4579,59 @@ function ChatViewContent(props: ChatViewProps) {
       setUnsnoozingThreadKey((current) => (current === threadKey ? null : current));
     }
   }, [activeThreadRef, unsnoozeThreadMutation]);
+  // Archived threads can't run turns, so the composer goes read-only until the
+  // thread is unarchived. `activeThread` is the merged shell+detail thread: the
+  // live shell snapshot drops archived threads, so the reason comes from the
+  // detail, and unarchive re-adds the shell (archivedAt: null), which is what
+  // clears this without a reload.
+  const composerReadOnlyReason = resolveComposerReadOnlyReason({
+    isServerThread,
+    thread: activeThread,
+  });
+  const [unarchivingThreadKey, setUnarchivingThreadKey] = useState<string | null>(null);
+  const isUnarchiving = unarchivingThreadKey !== null && unarchivingThreadKey === activeThreadKey;
+  const handleUnarchiveActiveThread = useCallback(async () => {
+    if (!activeThreadRef) return;
+    const threadKey = scopedThreadKey(activeThreadRef);
+    setUnarchivingThreadKey(threadKey);
+    try {
+      const result = await unarchiveThread(activeThreadRef);
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: "Failed to unarchive thread",
+            description: error instanceof Error ? error.message : "An error occurred.",
+          }),
+        );
+      }
+    } finally {
+      setUnarchivingThreadKey((current) => (current === threadKey ? null : current));
+    }
+  }, [activeThreadRef, unarchiveThread]);
+  const archivedThreadBannerItem = useMemo<ComposerBannerStackItem | null>(() => {
+    if (composerReadOnlyReason === null) {
+      return null;
+    }
+    return {
+      id: `thread-archived:${activeThread?.id ?? "unknown"}`,
+      variant: "info",
+      icon: <ArchiveIcon />,
+      title: composerReadOnlyReason,
+      description: "Unarchive it to send messages again.",
+      actions: (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={isUnarchiving}
+          onClick={() => void handleUnarchiveActiveThread()}
+        >
+          {isUnarchiving ? "Unarchiving..." : "Unarchive"}
+        </Button>
+      ),
+    };
+  }, [activeThread?.id, composerReadOnlyReason, handleUnarchiveActiveThread, isUnarchiving]);
   const [isRestoringThreadBranch, setIsRestoringThreadBranch] = useState(false);
   const [branchRestoreConfirmOpen, setBranchRestoreConfirmOpen] = useState(false);
   // Once revealed for a given mismatch, the banner stays mounted until the
@@ -4831,6 +4891,8 @@ function ChatViewContent(props: ChatViewProps) {
     threadDetailLoading ||
     isPreparingWorktree ||
     activeEnvironmentUnavailable ||
+    // Compaction runs a turn, which an archived thread cannot do.
+    composerReadOnlyReason !== null ||
     feedbackUploading ||
     pendingApprovals.length > 0 ||
     pendingUserInputs.length > 0 ||
@@ -4930,10 +4992,15 @@ function ChatViewContent(props: ChatViewProps) {
       resumeCompactionBannerItem === null ? [] : [resumeCompactionBannerItem];
     const wokeThreadItems = wokeThreadBannerItem === null ? [] : [wokeThreadBannerItem];
     const parkedThreadItems = parkedThreadBannerItem === null ? [] : [parkedThreadBannerItem];
+    // Archived sits right behind background liveness: it is the only banner
+    // that explains a composer the user cannot type into, and its Unarchive
+    // button is the only way out, so nothing calmer may cover it.
+    const archivedThreadItems = archivedThreadBannerItem === null ? [] : [archivedThreadBannerItem];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...urgentSystemItems,
         ...backgroundLivenessItems,
+        ...archivedThreadItems,
         ...calmSystemItems,
         ...resumeCompactionItems,
         ...wokeThreadItems,
@@ -4943,6 +5010,7 @@ function ChatViewContent(props: ChatViewProps) {
     return [
       ...urgentSystemItems,
       ...backgroundLivenessItems,
+      ...archivedThreadItems,
       ...calmSystemItems,
       ...resumeCompactionItems,
       ...wokeThreadItems,
@@ -4989,6 +5057,7 @@ function ChatViewContent(props: ChatViewProps) {
     ];
   }, [
     activeBranchMismatchKey,
+    archivedThreadBannerItem,
     backgroundLivenessBannerItem,
     handleRestoreThreadBranch,
     isRestoringThreadBranch,
@@ -5297,6 +5366,9 @@ function ChatViewContent(props: ChatViewProps) {
     async (turnCount: number) => {
       const localApi = readLocalApi();
       if (!localApi || !activeThread || isRevertingCheckpoint) return;
+      // The affordance is already hidden on an archived thread, and the
+      // decider rejects the command; this stops the other ways in.
+      if (activeThread.archivedAt !== null) return;
 
       if (activeEnvironmentUnavailable && activeEnvironmentUnavailableLabel) {
         setThreadError(
@@ -5377,6 +5449,8 @@ function ChatViewContent(props: ChatViewProps) {
       isSendBusy ||
       isConnecting ||
       threadDetailLoading ||
+      // Archived: the server refuses the turn, so a send would hang forever.
+      composerReadOnlyReason !== null ||
       sendInFlightRef.current ||
       feedbackUploadsInFlightRef.current.has(routeThreadKey)
     ) {
@@ -6813,6 +6887,13 @@ function ChatViewContent(props: ChatViewProps) {
         environmentId={activeThreadRef?.environmentId ?? null}
         threadId={activeThreadRef?.threadId ?? null}
       />
+    ) : activeRightPanelSurface?.kind === "threads" ? (
+      activeThreadRef ? (
+        <ThreadsPanel
+          environmentId={activeThreadRef.environmentId}
+          threadId={activeThreadRef.threadId}
+        />
+      ) : null
     ) : (activeRightPanelSurface?.kind === "files" || activeRightPanelSurface?.kind === "file") &&
       activeProject &&
       activeWorkspaceRoot ? (
@@ -6838,9 +6919,15 @@ function ChatViewContent(props: ChatViewProps) {
     ) : null
   ) : null;
 
+  // A read-only thread takes no attachments, so the page-wide drop target
+  // never lights up for one. The composer refuses the files as well.
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
-    setDragActive: setIsWorkspaceFileDragActive,
-    addFiles: (files) => composerRef.current?.addDroppedFiles(files),
+    setDragActive: (active) =>
+      setIsWorkspaceFileDragActive(active && composerReadOnlyReason === null),
+    addFiles: (files) => {
+      if (composerReadOnlyReason !== null) return;
+      composerRef.current?.addDroppedFiles(files);
+    },
   });
   const externalComposerDrawerAttached =
     composerBannerItems.length > 0 || Boolean(threadSyncPhase && !activeEnvironmentUnavailable);
@@ -6953,6 +7040,7 @@ function ChatViewContent(props: ChatViewProps) {
                 onOpenTurnDiff={onOpenTurnDiff}
                 revertTurnCountByUserMessageId={revertTurnCountByUserMessageId}
                 onRevertUserMessage={onRevertUserMessage}
+                canRevert={composerReadOnlyReason === null}
                 isRevertingCheckpoint={isRevertingCheckpoint}
                 onImageExpand={onExpandTimelineImage}
                 markdownCwd={gitCwd ?? undefined}
@@ -7074,6 +7162,7 @@ function ChatViewContent(props: ChatViewProps) {
                                   ? "Messages loading"
                                   : null
                             }
+                            readOnlyReason={composerReadOnlyReason}
                             isPreparingWorktree={isPreparingWorktree}
                             externalDrawerAttached={externalComposerDrawerAttached}
                             environmentUnavailable={activeEnvironmentUnavailableState}
@@ -7286,12 +7375,14 @@ function ChatViewContent(props: ChatViewProps) {
           onAddFiles={addFilesSurface}
           onAddPullRequest={addPullRequestSurface}
           onAddAgents={addAgentsSurface}
+          onAddThreads={addThreadsSurface}
           browserAvailable={isPreviewSupportedInRuntime()}
           terminalAvailable={activeProject !== null}
           diffAvailable={isServerThread && isGitRepo}
           filesAvailable={activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}
           agentsAvailable
+          threadsAvailable={activeThreadRef !== null}
           pullRequestStatuses={pullRequestTabStatuses}
           liveAgentCount={agentPanelModel.liveCount}
         >
@@ -7326,12 +7417,14 @@ function ChatViewContent(props: ChatViewProps) {
             onAddFiles={addFilesSurface}
             onAddPullRequest={addPullRequestSurface}
             onAddAgents={addAgentsSurface}
+            onAddThreads={addThreadsSurface}
             browserAvailable={isPreviewSupportedInRuntime()}
             terminalAvailable={activeProject !== null}
             diffAvailable={isServerThread && isGitRepo}
             filesAvailable={activeProject !== null}
             pullRequestAvailable={pullRequestSurfaceAvailable}
             agentsAvailable
+            threadsAvailable={activeThreadRef !== null}
             pullRequestStatuses={pullRequestTabStatuses}
             liveAgentCount={agentPanelModel.liveCount}
           >

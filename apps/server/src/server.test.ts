@@ -6519,14 +6519,106 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
-  it.effect("marks a socket thread snapshot as synchronized when requested", () =>
+  it.effect("serves archived detail snapshots to cold and resumed socket subscriptions", () =>
     Effect.gen(function* () {
-      const thread = makeDefaultOrchestrationReadModel().threads[0]!;
+      const archivedAt = "2026-01-01T00:00:01.000Z";
+      const thread = {
+        ...makeDefaultOrchestrationReadModel().threads[0]!,
+        archivedAt,
+      };
+      const archivedEvent = {
+        sequence: 10,
+        eventId: EventId.make("event-resume-archived"),
+        aggregateKind: "thread",
+        aggregateId: defaultThreadId,
+        occurredAt: archivedAt,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type: "thread.archived",
+        payload: {
+          threadId: defaultThreadId,
+          archivedAt,
+          updatedAt: archivedAt,
+        },
+      } satisfies Extract<OrchestrationEvent, { type: "thread.archived" }>;
       yield* buildAppUnderTest({
         layers: {
+          orchestrationEngine: {
+            latestSequence: Effect.succeed(10),
+            readEvents: () => Stream.make(archivedEvent),
+          },
           projectionSnapshotQuery: {
             getThreadDetailSnapshot: () =>
-              Effect.succeed(Option.some({ snapshotSequence: 1, thread })),
+              Effect.succeed(Option.some({ snapshotSequence: 10, thread })),
+          },
+        },
+      });
+
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const coldItems = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[ORCHESTRATION_WS_METHODS.subscribeThread]({
+            threadId: defaultThreadId,
+            requestCompletionMarker: true,
+          }).pipe(Stream.take(2), Stream.runCollect),
+        ),
+      );
+
+      assert.equal(coldItems[0]?.kind, "snapshot");
+      if (coldItems[0]?.kind === "snapshot") {
+        assert.equal(coldItems[0].snapshot.thread.archivedAt, archivedAt);
+      }
+      assert.deepEqual(coldItems[1], { kind: "synchronized" });
+
+      const resumedItems = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[ORCHESTRATION_WS_METHODS.subscribeThread]({
+            threadId: defaultThreadId,
+            afterSequence: 9,
+            requestCompletionMarker: true,
+          }).pipe(Stream.take(2), Stream.runCollect),
+        ),
+      );
+
+      assert.equal(resumedItems[0]?.kind, "event");
+      if (resumedItems[0]?.kind === "event") {
+        assert.equal(resumedItems[0].event.type, "thread.archived");
+        if (resumedItems[0].event.type === "thread.archived") {
+          assert.equal(resumedItems[0].event.payload.archivedAt, archivedAt);
+        }
+      }
+      assert.deepEqual(resumedItems[1], { kind: "synchronized" });
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("refreshes archived detail when the resume cursor has passed the archive event", () =>
+    Effect.gen(function* () {
+      let readEventsCalls = 0;
+      const archivedAt = "2026-01-01T00:00:01.000Z";
+      const thread = {
+        ...makeDefaultOrchestrationReadModel().threads[0]!,
+        archivedAt,
+      };
+      const threadShell = {
+        ...makeDefaultOrchestrationThreadShell(),
+        archivedAt,
+      };
+      yield* buildAppUnderTest({
+        layers: {
+          orchestrationEngine: {
+            latestSequence: Effect.succeed(10),
+            readEvents: () =>
+              Stream.sync(() => {
+                readEventsCalls += 1;
+                return {} as OrchestrationEvent;
+              }),
+          },
+          projectionSnapshotQuery: {
+            getThreadShellById: () => Effect.succeed(Option.some(threadShell)),
+            getThreadDetailSnapshot: () =>
+              Effect.succeed(Option.some({ snapshotSequence: 10, thread })),
           },
         },
       });
@@ -6536,13 +6628,18 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         withWsRpcClient(wsUrl, (client) =>
           client[ORCHESTRATION_WS_METHODS.subscribeThread]({
             threadId: defaultThreadId,
+            afterSequence: 10,
             requestCompletionMarker: true,
           }).pipe(Stream.take(2), Stream.runCollect),
         ),
       );
 
       assert.equal(items[0]?.kind, "snapshot");
+      if (items[0]?.kind === "snapshot") {
+        assert.equal(items[0].snapshot.thread.archivedAt, archivedAt);
+      }
       assert.deepEqual(items[1], { kind: "synchronized" });
+      assert.equal(readEventsCalls, 0);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
@@ -6596,7 +6693,12 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       ).pipe(Effect.timeout("2 seconds"));
 
       assert.equal(items[0]?.kind, "snapshot");
-      assert.equal(items[1]?.kind, "thread-removed");
+      assert.deepEqual(items[1], {
+        kind: "thread-removed",
+        sequence: 2,
+        threadId: defaultThreadId,
+        reason: "deleted",
+      });
       assert.deepEqual(items[2], { kind: "synchronized" });
     }).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
   );
@@ -6742,13 +6844,13 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
-  it.effect("subscribeThread bounds catch-up replay to the captured head", () =>
+  it.effect("subscribeThread replays lifecycle events within the captured head", () =>
     Effect.gen(function* () {
       let replayLimit: number | undefined;
       const now = "2026-01-01T00:00:00.000Z";
-      const messageEvent = {
+      const unarchivedEvent = {
         sequence: 3,
-        eventId: EventId.make("event-replay-message"),
+        eventId: EventId.make("event-replay-unarchived"),
         aggregateKind: "thread",
         aggregateId: defaultThreadId,
         occurredAt: now,
@@ -6756,18 +6858,28 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         causationEventId: null,
         correlationId: null,
         metadata: {},
-        type: "thread.message-sent",
+        type: "thread.unarchived",
         payload: {
           threadId: defaultThreadId,
-          messageId: MessageId.make("message-replay"),
-          role: "user",
-          text: "Replayed message",
-          turnId: null,
-          streaming: false,
-          createdAt: now,
           updatedAt: now,
         },
-      } satisfies Extract<OrchestrationEvent, { type: "thread.message-sent" }>;
+      } satisfies Extract<OrchestrationEvent, { type: "thread.unarchived" }>;
+      const deletedEvent = {
+        sequence: 4,
+        eventId: EventId.make("event-replay-deleted"),
+        aggregateKind: "thread",
+        aggregateId: defaultThreadId,
+        occurredAt: now,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type: "thread.deleted",
+        payload: {
+          threadId: defaultThreadId,
+          deletedAt: now,
+        },
+      } satisfies Extract<OrchestrationEvent, { type: "thread.deleted" }>;
 
       yield* buildAppUnderTest({
         layers: {
@@ -6775,7 +6887,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             latestSequence: Effect.succeed(50),
             readEvents: (_afterSequence, limit) => {
               replayLimit = limit;
-              return Stream.make(messageEvent);
+              return Stream.make(unarchivedEvent, deletedEvent);
             },
           },
         },
@@ -6788,14 +6900,17 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             threadId: defaultThreadId,
             afterSequence: 0,
             requestCompletionMarker: true,
-          }).pipe(Stream.take(2), Stream.runCollect),
+          }).pipe(Stream.take(3), Stream.runCollect),
         ),
       );
 
-      const [first, second] = Array.from(items);
+      const [first, second, third] = Array.from(items);
       assert.equal(first?.kind, "event");
       assert.equal(first?.kind === "event" ? first.event.sequence : null, 3);
-      assert.equal(second?.kind, "synchronized");
+      assert.equal(first?.kind === "event" ? first.event.type : null, "thread.unarchived");
+      assert.equal(second?.kind, "event");
+      assert.equal(second?.kind === "event" ? second.event.type : null, "thread.deleted");
+      assert.equal(third?.kind, "synchronized");
       // The replay is bounded to the head captured before the read, not
       // Number.MAX_SAFE_INTEGER.
       assert.equal(replayLimit, 50);
@@ -7146,6 +7261,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const [first] = Array.from(items);
       assert.equal(first?.kind, "thread-removed");
       assert.equal(first?.kind === "thread-removed" ? first.threadId : null, goneThreadId);
+      assert.equal(first?.kind === "thread-removed" ? first.reason : null, undefined);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 

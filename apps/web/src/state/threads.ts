@@ -7,7 +7,7 @@ import {
   type EnvironmentThreadState,
   createThreadEnvironmentAtoms,
 } from "@t3tools/client-runtime/state/threads";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, OrchestrationThreadTombstone, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
 
@@ -24,6 +24,41 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: environmentSnapshotAtom,
 });
+
+const EMPTY_TOMBSTONES_BY_ENVIRONMENT: ReadonlyMap<
+  EnvironmentId,
+  ReadonlyMap<ThreadId, OrchestrationThreadTombstone>
+> = new Map();
+
+let previousTombstonesByEnvironment = EMPTY_TOMBSTONES_BY_ENVIRONMENT;
+
+/**
+ * Thread tombstones for every catalog environment, keyed by environment, the
+ * same composition `environmentServerConfigsAtom` uses. The sidebar spans
+ * environments and needs them inside one memo, so it reads the whole map in a
+ * single subscription rather than a per-environment hook it cannot call in a
+ * loop. Environments without tombstones are omitted, and identity holds while
+ * no environment's tombstones change, so the memo does not re-run.
+ */
+export const threadTombstonesByEnvironmentAtom = Atom.make((get) => {
+  const next = new Map<EnvironmentId, ReadonlyMap<ThreadId, OrchestrationThreadTombstone>>();
+  for (const environmentId of get(environmentCatalog.catalogValueAtom).entries.keys()) {
+    const tombstones = get(environmentThreadShells.environmentThreadTombstonesAtom(environmentId));
+    if (tombstones.size > 0) {
+      next.set(environmentId, tombstones);
+    }
+  }
+  if (
+    previousTombstonesByEnvironment.size === next.size &&
+    [...next].every(([environmentId, tombstones]) => {
+      return previousTombstonesByEnvironment.get(environmentId) === tombstones;
+    })
+  ) {
+    return previousTombstonesByEnvironment;
+  }
+  previousTombstonesByEnvironment = next;
+  return next;
+}).pipe(Atom.withLabel("web-thread-tombstones-by-environment"));
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
   Atom.withLabel("web-environment-thread:empty"),

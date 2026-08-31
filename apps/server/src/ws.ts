@@ -270,6 +270,9 @@ export function isThreadDetailEvent(event: OrchestrationEvent): event is Extract
   OrchestrationEvent,
   {
     type:
+      | "thread.deleted"
+      | "thread.archived"
+      | "thread.unarchived"
       | "thread.message-sent"
       | "thread.proposed-plan-upserted"
       | "thread.activity-appended"
@@ -279,6 +282,9 @@ export function isThreadDetailEvent(event: OrchestrationEvent): event is Extract
   }
 > {
   return (
+    event.type === "thread.deleted" ||
+    event.type === "thread.archived" ||
+    event.type === "thread.unarchived" ||
     event.type === "thread.message-sent" ||
     event.type === "thread.proposed-plan-upserted" ||
     event.type === "thread.activity-appended" ||
@@ -614,6 +620,7 @@ const makeWsRpcLayer = (
                 kind: "thread-removed" as const,
                 sequence: event.sequence,
                 threadId: event.payload.threadId,
+                reason: event.type === "thread.archived" ? "archived" : "deleted",
               }),
             );
           case "thread.unarchived":
@@ -695,7 +702,7 @@ const makeWsRpcLayer = (
         retryShellProjectionRead(
           "thread",
           threadId,
-          projectionSnapshotQuery.getThreadShellById(threadId),
+          projectionSnapshotQuery.getThreadShellById(threadId, { includeArchived: false }),
         ).pipe(
           Effect.map(
             Option.flatMap((thread) =>
@@ -908,21 +915,23 @@ const makeWsRpcLayer = (
               // fail because this cleanup read blipped, so a failed read
               // logs and skips the stop instead of propagating.
               const shouldStopSessionAfterCommand = parkingCommand
-                ? yield* projectionSnapshotQuery.getThreadShellById(parkingCommand.threadId).pipe(
-                    Effect.map(
-                      Option.match({
-                        onNone: () => false,
-                        onSome: (thread) =>
-                          thread.session !== null && thread.session.status !== "stopped",
-                      }),
-                    ),
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning(
-                        "failed to read thread session state before session-stop check",
-                        { threadId: parkingCommand.threadId, cause },
-                      ).pipe(Effect.as(false)),
-                    ),
-                  )
+                ? yield* projectionSnapshotQuery
+                    .getThreadShellById(parkingCommand.threadId, { includeArchived: false })
+                    .pipe(
+                      Effect.map(
+                        Option.match({
+                          onNone: () => false,
+                          onSome: (thread) =>
+                            thread.session !== null && thread.session.status !== "stopped",
+                        }),
+                      ),
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning(
+                          "failed to read thread session state before session-stop check",
+                          { threadId: parkingCommand.threadId, cause },
+                        ).pipe(Effect.as(false)),
+                      ),
+                    )
                 : false;
               const result = yield* dispatchNormalizedCommand(normalizedCommand).pipe(
                 Effect.tapError(() => cleanupFailedUploadedAttachments(command, normalizedCommand)),
@@ -1209,7 +1218,27 @@ const makeWsRpcLayer = (
                 const afterSequence = input.afterSequence;
                 const headSequence = yield* orchestrationEngine.latestSequence;
                 const replayGap = headSequence - afterSequence;
-                if (replayGap >= 0 && replayGap <= THREAD_RESUME_MAX_GAP) {
+                // Archived threads have no active shell to repair stale cached
+                // metadata. Replace their cached detail even when its cursor
+                // has already advanced past the archive event.
+                const threadShell = yield* projectionSnapshotQuery
+                  .getThreadShellById(input.threadId, { includeArchived: true })
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestrationGetSnapshotError({
+                          message: `Failed to resolve thread ${input.threadId}`,
+                          cause,
+                        }),
+                    ),
+                  );
+                const needsArchivedSnapshot =
+                  Option.isSome(threadShell) && threadShell.value.archivedAt !== null;
+                if (
+                  !needsArchivedSnapshot &&
+                  replayGap >= 0 &&
+                  replayGap <= THREAD_RESUME_MAX_GAP
+                ) {
                   const catchUpStream = orchestrationEngine
                     .readEvents(afterSequence, replayGap)
                     .pipe(
@@ -1760,7 +1789,7 @@ const makeWsRpcLayer = (
                 });
               }
               const thread = yield* projectionSnapshotQuery
-                .getThreadShellById(input.resource.threadId)
+                .getThreadShellById(input.resource.threadId, { includeArchived: false })
                 .pipe(
                   Effect.mapError(
                     (cause) =>

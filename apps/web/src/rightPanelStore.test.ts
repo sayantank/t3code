@@ -375,6 +375,40 @@ describe("rightPanelStore", () => {
     });
   });
 
+  it("opens and toggles the threads surface as a singleton", () => {
+    useRightPanelStore.getState().open(refA, "threads");
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "threads",
+      surfaces: [{ id: "threads", kind: "threads" }],
+    });
+
+    useRightPanelStore.getState().toggle(refA, "threads");
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBeNull();
+  });
+
+  it("keeps a persisted threads surface through migration", () => {
+    expect(
+      migratePersistedRightPanelState({
+        byThreadKey: {
+          "env-1:thread-A": {
+            isOpen: true,
+            activeSurfaceId: "threads",
+            surfaces: [{ id: "threads", kind: "threads" }],
+          },
+        },
+      }),
+    ).toEqual({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "threads",
+          surfaces: [{ id: "threads", kind: "threads" }],
+        },
+      },
+    });
+  });
+
   it("toggle to a different kind switches active", () => {
     useRightPanelStore.getState().toggle(refA, "preview");
     useRightPanelStore.getState().toggle(refA, "agents");

@@ -297,6 +297,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         {
           id: ThreadId.make("thread-1"),
           projectId: asProjectId("project-1"),
+          sourceThreadId: null,
           title: "Thread 1",
           modelSelection: {
             instanceId: ProviderInstanceId.make("codex"),
@@ -423,6 +424,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         {
           id: ThreadId.make("thread-1"),
           projectId: asProjectId("project-1"),
+          sourceThreadId: null,
           title: "Thread 1",
           modelSelection: {
             instanceId: ProviderInstanceId.make("codex"),
@@ -479,7 +481,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         },
       ]);
 
-      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"));
+      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"), {
+        includeArchived: true,
+      });
       assert.equal(threadDetail._tag, "Some");
       if (threadDetail._tag === "Some") {
         assert.deepEqual(threadDetail.value, snapshot.threads[0]);
@@ -487,16 +491,18 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
     }),
   );
 
-  it.effect("keeps archived threads out of the main shell snapshot", () =>
-    Effect.gen(function* () {
-      const snapshotQuery = yield* ProjectionSnapshotQuery;
-      const sql = yield* SqlClient.SqlClient;
+  it.effect(
+    "serves archived detail snapshots but keeps archived threads out of the main shell",
+    () =>
+      Effect.gen(function* () {
+        const snapshotQuery = yield* ProjectionSnapshotQuery;
+        const sql = yield* SqlClient.SqlClient;
 
-      yield* sql`DELETE FROM projection_projects`;
-      yield* sql`DELETE FROM projection_threads`;
-      yield* sql`DELETE FROM projection_state`;
+        yield* sql`DELETE FROM projection_projects`;
+        yield* sql`DELETE FROM projection_threads`;
+        yield* sql`DELETE FROM projection_state`;
 
-      yield* sql`
+        yield* sql`
         INSERT INTO projection_projects (
           project_id,
           title,
@@ -519,7 +525,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         )
       `;
 
-      yield* sql`
+        yield* sql`
         INSERT INTO projection_threads (
           thread_id,
           project_id,
@@ -577,10 +583,63 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
             '2026-04-06T00:00:05.000Z',
             '2026-04-06T00:00:06.000Z',
             NULL
+          ),
+          (
+            'thread-deleted',
+            'project-archive-test',
+            'Deleted Thread',
+            '{"provider":"codex","model":"gpt-5-codex"}',
+            'full-access',
+            'default',
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            '2026-04-06T00:00:07.000Z',
+            '2026-04-06T00:00:08.000Z',
+            '2026-04-06T00:00:09.000Z',
+            '2026-04-06T00:00:10.000Z'
           )
       `;
 
-      yield* sql`
+        yield* sql`
+        INSERT INTO projection_thread_messages (
+          message_id,
+          thread_id,
+          turn_id,
+          role,
+          text,
+          is_streaming,
+          created_at,
+          updated_at
+        )
+        VALUES
+          (
+            'message-archived',
+            'thread-archived',
+            NULL,
+            'assistant',
+            'Archived transcript remains readable.',
+            0,
+            '2026-04-06T00:00:05.000Z',
+            '2026-04-06T00:00:05.000Z'
+          ),
+          (
+            'message-deleted',
+            'thread-deleted',
+            NULL,
+            'assistant',
+            'Deleted transcript must stay hidden.',
+            0,
+            '2026-04-06T00:00:08.000Z',
+            '2026-04-06T00:00:08.000Z'
+          )
+      `;
+
+        yield* sql`
         INSERT INTO projection_state (projector, last_applied_sequence, updated_at)
         VALUES
           (${ORCHESTRATION_PROJECTOR_NAMES.projects}, 4, '2026-04-06T00:00:07.000Z'),
@@ -592,18 +651,370 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           (${ORCHESTRATION_PROJECTOR_NAMES.checkpoints}, 4, '2026-04-06T00:00:07.000Z')
       `;
 
-      const shellSnapshot = yield* snapshotQuery.getShellSnapshot();
+        const shellSnapshot = yield* snapshotQuery.getShellSnapshot();
+        assert.deepEqual(
+          shellSnapshot.threads.map((thread) => thread.id),
+          [ThreadId.make("thread-active")],
+        );
+
+        const archivedShellSnapshot = yield* snapshotQuery.getArchivedShellSnapshot();
+        assert.deepEqual(
+          archivedShellSnapshot.threads.map((thread) => thread.id),
+          [ThreadId.make("thread-archived")],
+        );
+        assert.equal(archivedShellSnapshot.threads[0]?.archivedAt, "2026-04-06T00:00:06.000Z");
+
+        const archivedDetail = yield* snapshotQuery.getThreadDetailById(
+          ThreadId.make("thread-archived"),
+          { includeArchived: true },
+        );
+        assert.equal(archivedDetail._tag, "Some");
+        if (archivedDetail._tag === "Some") {
+          assert.equal(archivedDetail.value.archivedAt, "2026-04-06T00:00:06.000Z");
+          assert.deepEqual(
+            archivedDetail.value.messages.map((message) => message.text),
+            ["Archived transcript remains readable."],
+          );
+        }
+        assert.equal(
+          (yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-archived"), {
+            includeArchived: false,
+          }))._tag,
+          "None",
+        );
+
+        const archivedSnapshot = yield* snapshotQuery.getThreadDetailSnapshot(
+          ThreadId.make("thread-archived"),
+          { turnLimit: 10 },
+        );
+        assert.equal(archivedSnapshot._tag, "Some");
+        if (archivedSnapshot._tag === "Some") {
+          assert.equal(archivedSnapshot.value.thread.archivedAt, "2026-04-06T00:00:06.000Z");
+          assert.deepEqual(
+            archivedSnapshot.value.thread.messages.map((message) => message.text),
+            ["Archived transcript remains readable."],
+          );
+        }
+
+        assert.equal(
+          (yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-deleted"), {
+            includeArchived: true,
+          }))._tag,
+          "None",
+        );
+        assert.equal(
+          (yield* snapshotQuery.getThreadDetailSnapshot(ThreadId.make("thread-deleted")))._tag,
+          "None",
+        );
+      }),
+  );
+
+  it.effect("omits referenced tombstones when every ancestor is active", () =>
+    Effect.gen(function* () {
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`DELETE FROM projection_projects`;
+      yield* sql`DELETE FROM projection_threads`;
+      yield* sql`DELETE FROM projection_state`;
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id,
+          title,
+          workspace_root,
+          default_model_selection_json,
+          scripts_json,
+          created_at,
+          updated_at,
+          deleted_at
+        )
+        VALUES (
+          'project-family-active',
+          'Active Family',
+          '/tmp/family-active',
+          '{"provider":"codex","model":"gpt-5-codex"}',
+          '[]',
+          '2026-08-01T00:00:00.000Z',
+          '2026-08-01T00:00:00.000Z',
+          NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id,
+          project_id,
+          source_thread_id,
+          title,
+          model_selection_json,
+          runtime_mode,
+          interaction_mode,
+          created_at,
+          updated_at,
+          archived_at,
+          deleted_at
+        )
+        VALUES
+          (
+            'active-root',
+            'project-family-active',
+            NULL,
+            'Active Root',
+            '{"provider":"codex","model":"gpt-5-codex"}',
+            'full-access',
+            'default',
+            '2026-08-01T00:00:01.000Z',
+            '2026-08-01T00:00:01.000Z',
+            NULL,
+            NULL
+          ),
+          (
+            'active-child',
+            'project-family-active',
+            'active-root',
+            'Active Child',
+            '{"provider":"codex","model":"gpt-5-codex"}',
+            'full-access',
+            'default',
+            '2026-08-01T00:00:02.000Z',
+            '2026-08-01T00:00:02.000Z',
+            NULL,
+            NULL
+          )
+      `;
+
+      const snapshot = yield* snapshotQuery.getShellSnapshot();
+
       assert.deepEqual(
-        shellSnapshot.threads.map((thread) => thread.id),
-        [ThreadId.make("thread-active")],
+        snapshot.threads.map((thread) => thread.id),
+        [ThreadId.make("active-root"), ThreadId.make("active-child")],
+      );
+      assert.equal(snapshot.referencedTombstones, undefined);
+    }),
+  );
+
+  it.effect("closes active thread families through archived and deleted ancestors", () =>
+    Effect.gen(function* () {
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`DELETE FROM projection_projects`;
+      yield* sql`DELETE FROM projection_threads`;
+      yield* sql`DELETE FROM projection_state`;
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id,
+          title,
+          workspace_root,
+          default_model_selection_json,
+          scripts_json,
+          created_at,
+          updated_at,
+          deleted_at
+        )
+        VALUES (
+          'project-family-closure',
+          'Family Closure',
+          '/tmp/family-closure',
+          '{"provider":"codex","model":"gpt-5-codex"}',
+          '[]',
+          '2026-08-02T00:00:00.000Z',
+          '2026-08-02T00:00:00.000Z',
+          NULL
+        )
+      `;
+
+      const insertThread = (row: {
+        readonly id: string;
+        readonly sourceId: string | null;
+        readonly title: string;
+        readonly createdAt: string;
+        readonly archivedAt: string | null;
+        readonly deletedAt: string | null;
+      }) => sql`
+        INSERT INTO projection_threads (
+          thread_id,
+          project_id,
+          source_thread_id,
+          title,
+          model_selection_json,
+          runtime_mode,
+          interaction_mode,
+          created_at,
+          updated_at,
+          archived_at,
+          deleted_at
+        )
+        VALUES (
+          ${row.id},
+          'project-family-closure',
+          ${row.sourceId},
+          ${row.title},
+          '{"provider":"codex","model":"gpt-5-codex"}',
+          'full-access',
+          'default',
+          ${row.createdAt},
+          ${row.createdAt},
+          ${row.archivedAt},
+          ${row.deletedAt}
+        )
+      `;
+
+      yield* Effect.forEach(
+        [
+          {
+            id: "root-active",
+            sourceId: null,
+            title: "Root Active",
+            createdAt: "2026-08-02T00:00:01.000Z",
+            archivedAt: null,
+            deletedAt: null,
+          },
+          {
+            id: "parent-deleted",
+            sourceId: "root-active",
+            title: "Parent Deleted",
+            createdAt: "2026-08-02T00:00:02.000Z",
+            archivedAt: null,
+            deletedAt: "2026-08-03T00:00:00.000Z",
+          },
+          {
+            id: "child-of-deleted",
+            sourceId: "parent-deleted",
+            title: "Child of Deleted",
+            createdAt: "2026-08-02T00:00:03.000Z",
+            archivedAt: null,
+            deletedAt: null,
+          },
+          {
+            id: "parent-archived",
+            sourceId: "root-active",
+            title: "Parent Archived",
+            createdAt: "2026-08-02T00:00:04.000Z",
+            archivedAt: "2026-08-03T00:00:01.000Z",
+            deletedAt: null,
+          },
+          {
+            id: "child-of-archived",
+            sourceId: "parent-archived",
+            title: "Child of Archived",
+            createdAt: "2026-08-02T00:00:05.000Z",
+            archivedAt: null,
+            deletedAt: null,
+          },
+          {
+            id: "deleted-leaf",
+            sourceId: "root-active",
+            title: "Deleted Leaf",
+            createdAt: "2026-08-02T00:00:06.000Z",
+            archivedAt: null,
+            deletedAt: "2026-08-03T00:00:02.000Z",
+          },
+          {
+            id: "dead-root",
+            sourceId: null,
+            title: "Dead Root",
+            createdAt: "2026-08-02T00:00:07.000Z",
+            archivedAt: null,
+            deletedAt: "2026-08-03T00:00:03.000Z",
+          },
+          {
+            id: "dead-middle",
+            sourceId: "dead-root",
+            title: "Dead Middle",
+            createdAt: "2026-08-02T00:00:08.000Z",
+            archivedAt: null,
+            deletedAt: "2026-08-03T00:00:04.000Z",
+          },
+          {
+            id: "child-of-dead-chain",
+            sourceId: "dead-middle",
+            title: "Child of Dead Chain",
+            createdAt: "2026-08-02T00:00:09.000Z",
+            archivedAt: null,
+            deletedAt: null,
+          },
+          {
+            id: "cycle-a",
+            sourceId: "cycle-b",
+            title: "Cycle A",
+            createdAt: "2026-08-02T00:00:10.000Z",
+            archivedAt: null,
+            deletedAt: "2026-08-03T00:00:05.000Z",
+          },
+          {
+            id: "cycle-b",
+            sourceId: "cycle-a",
+            title: "Cycle B",
+            createdAt: "2026-08-02T00:00:11.000Z",
+            archivedAt: "2026-08-03T00:00:06.000Z",
+            deletedAt: null,
+          },
+          {
+            id: "child-of-cycle",
+            sourceId: "cycle-a",
+            title: "Child of Cycle",
+            createdAt: "2026-08-02T00:00:12.000Z",
+            archivedAt: null,
+            deletedAt: null,
+          },
+          {
+            id: "child-of-missing",
+            sourceId: "hard-vacuumed",
+            title: "Child of Missing",
+            createdAt: "2026-08-02T00:00:13.000Z",
+            archivedAt: null,
+            deletedAt: null,
+          },
+        ],
+        insertThread,
       );
 
-      const archivedShellSnapshot = yield* snapshotQuery.getArchivedShellSnapshot();
-      assert.deepEqual(
-        archivedShellSnapshot.threads.map((thread) => thread.id),
-        [ThreadId.make("thread-archived")],
+      const snapshot = yield* snapshotQuery.getShellSnapshot();
+      const tombstones = new Map(
+        (snapshot.referencedTombstones ?? []).map((tombstone) => [tombstone.id, tombstone]),
       );
-      assert.equal(archivedShellSnapshot.threads[0]?.archivedAt, "2026-04-06T00:00:06.000Z");
+
+      assert.deepEqual(
+        new Set(snapshot.threads.map((thread) => thread.id)),
+        new Set([
+          ThreadId.make("root-active"),
+          ThreadId.make("child-of-deleted"),
+          ThreadId.make("child-of-archived"),
+          ThreadId.make("child-of-dead-chain"),
+          ThreadId.make("child-of-cycle"),
+          ThreadId.make("child-of-missing"),
+        ]),
+      );
+      assert.equal(
+        tombstones.get(ThreadId.make("parent-deleted"))?.deletedAt,
+        "2026-08-03T00:00:00.000Z",
+      );
+      assert.equal(tombstones.get(ThreadId.make("parent-deleted"))?.archivedAt, null);
+      assert.equal(
+        tombstones.get(ThreadId.make("parent-deleted"))?.sourceThreadId,
+        ThreadId.make("root-active"),
+      );
+      assert.equal(
+        tombstones.get(ThreadId.make("parent-archived"))?.archivedAt,
+        "2026-08-03T00:00:01.000Z",
+      );
+      assert.equal(tombstones.get(ThreadId.make("parent-archived"))?.deletedAt, null);
+      assert.equal(
+        tombstones.get(ThreadId.make("dead-middle"))?.sourceThreadId,
+        ThreadId.make("dead-root"),
+      );
+      assert.equal(tombstones.get(ThreadId.make("dead-root"))?.sourceThreadId, null);
+      assert.equal(tombstones.has(ThreadId.make("deleted-leaf")), false);
+      assert.equal(
+        tombstones.get(ThreadId.make("cycle-a"))?.sourceThreadId,
+        ThreadId.make("cycle-b"),
+      );
+      assert.equal(
+        tombstones.get(ThreadId.make("cycle-b"))?.sourceThreadId,
+        ThreadId.make("cycle-a"),
+      );
+      assert.equal(tombstones.has(ThreadId.make("hard-vacuumed")), false);
+      assert.equal(tombstones.size, 6);
     }),
   );
 
@@ -1123,7 +1534,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       `;
 
       const snapshot = yield* snapshotQuery.getSnapshot();
-      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"));
+      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"), {
+        includeArchived: true,
+      });
 
       assert.equal(threadDetail._tag, "Some");
       if (threadDetail._tag === "Some") {
@@ -1289,7 +1702,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           )
       `;
 
-      const threadShell = yield* snapshotQuery.getThreadShellById(ThreadId.make("thread-1"));
+      const threadShell = yield* snapshotQuery.getThreadShellById(ThreadId.make("thread-1"), {
+        includeArchived: false,
+      });
       assert.equal(threadShell._tag, "Some");
       if (threadShell._tag === "Some") {
         assert.equal(threadShell.value.latestTurn?.turnId, asTurnId("turn-running"));
@@ -1297,7 +1712,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         assert.equal(threadShell.value.latestTurn?.startedAt, "2026-04-02T00:00:30.000Z");
       }
 
-      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"));
+      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"), {
+        includeArchived: true,
+      });
       assert.equal(threadDetail._tag, "Some");
       if (threadDetail._tag === "Some") {
         assert.equal(threadDetail.value.latestTurn?.turnId, asTurnId("turn-running"));
@@ -2326,7 +2743,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery windowed thread detail", (it) =
         FROM activity_rows
       `;
 
-      const fullDetail = yield* snapshotQuery.getThreadDetailById(threadW);
+      const fullDetail = yield* snapshotQuery.getThreadDetailById(threadW, {
+        includeArchived: true,
+      });
       assert.equal(fullDetail._tag, "Some");
       if (fullDetail._tag === "Some") {
         assert.equal(fullDetail.value.activities.length, 500);
@@ -2395,15 +2814,19 @@ projectionSnapshotLayer("ProjectionSnapshotQuery windowed thread detail", (it) =
         WHERE thread_id = 'thread-w'
       `;
 
-      const detailWithPinnedRequests = yield* snapshotQuery.getThreadDetailById(threadW);
+      const detailWithPinnedRequests = yield* snapshotQuery.getThreadDetailById(threadW, {
+        includeArchived: true,
+      });
       assert.equal(detailWithPinnedRequests._tag, "Some");
       if (detailWithPinnedRequests._tag === "Some") {
-        const ids = detailWithPinnedRequests.value.activities.map((activity) => activity.id);
+        const ids = new Set(
+          detailWithPinnedRequests.value.activities.map((activity) => activity.id),
+        );
         assert.equal(detailWithPinnedRequests.value.activities.length, 503);
-        assert.equal(ids.includes(asEventId("approval-old")), true);
-        assert.equal(ids.includes(asEventId("user-input-old")), true);
-        assert.equal(ids.includes(asEventId("user-input-closed")), false);
-        assert.equal(ids.includes(asEventId("user-input-tied-z-request")), true);
+        assert.equal(ids.has(asEventId("approval-old")), true);
+        assert.equal(ids.has(asEventId("user-input-old")), true);
+        assert.equal(ids.has(asEventId("user-input-closed")), false);
+        assert.equal(ids.has(asEventId("user-input-tied-z-request")), true);
       }
 
       const windowWithPinnedRequests = yield* snapshotQuery.getThreadDetailSnapshot(threadW, {
@@ -2411,12 +2834,14 @@ projectionSnapshotLayer("ProjectionSnapshotQuery windowed thread detail", (it) =
       });
       assert.equal(windowWithPinnedRequests._tag, "Some");
       if (windowWithPinnedRequests._tag === "Some") {
-        const ids = windowWithPinnedRequests.value.thread.activities.map((activity) => activity.id);
+        const ids = new Set(
+          windowWithPinnedRequests.value.thread.activities.map((activity) => activity.id),
+        );
         assert.equal(windowWithPinnedRequests.value.thread.activities.length, 503);
-        assert.equal(ids.includes(asEventId("approval-old")), true);
-        assert.equal(ids.includes(asEventId("user-input-old")), true);
-        assert.equal(ids.includes(asEventId("user-input-closed")), false);
-        assert.equal(ids.includes(asEventId("user-input-tied-z-request")), true);
+        assert.equal(ids.has(asEventId("approval-old")), true);
+        assert.equal(ids.has(asEventId("user-input-old")), true);
+        assert.equal(ids.has(asEventId("user-input-closed")), false);
+        assert.equal(ids.has(asEventId("user-input-tied-z-request")), true);
       }
     }),
   );

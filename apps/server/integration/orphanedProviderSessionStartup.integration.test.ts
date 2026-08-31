@@ -265,9 +265,11 @@ it.effect(
         yield* startup.markHttpListening;
         yield* startup.awaitCommandReady;
 
-        const restartedThread = Option.getOrThrow(yield* query.getThreadDetailById(threadId));
+        const restartedThread = Option.getOrThrow(
+          yield* query.getThreadDetailById(threadId, { includeArchived: true }),
+        );
         const restartedStoppedBindingThread = Option.getOrThrow(
-          yield* query.getThreadDetailById(stoppedBindingThreadId),
+          yield* query.getThreadDetailById(stoppedBindingThreadId, { includeArchived: true }),
         );
         const pendingRows = yield* sql<{ readonly threadId: string }>`
           SELECT thread_id AS "threadId"

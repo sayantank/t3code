@@ -26,11 +26,16 @@ import {
 } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  buildThreadFamilyIndex,
+  EMPTY_THREAD_FAMILY_INDEX,
+  type ThreadFamilyIndex,
+} from "@t3tools/client-runtime/state/thread-tree";
+import {
   scopeProjectRef,
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   AlarmClockIcon,
@@ -107,7 +112,7 @@ import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
-import { useProjects, useThreadShells } from "../state/entities";
+import { useProjects, useThreadShells, useThreadTombstonesByEnvironment } from "../state/entities";
 import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { vcsEnvironment } from "../state/vcs";
 import { threadEnvironment } from "../state/threads";
@@ -125,10 +130,12 @@ import { buildThreadActionMenuItems } from "./threadActionMenu.logic";
 import {
   animatePinnedLayoutChanges,
   buildBulkTitleRegenerationContextMenuItem,
+  buildSidebarChildRollups,
   formatWorkingDurationLabel,
   firstValidTimestampMs,
   hasUnseenCompletion,
   isSidebarNestedLinkClick,
+  isSidebarVisibleThread,
   isTrailingDoubleClick,
   orderItemsByPreferredIds,
   planPinnedReorder,
@@ -137,7 +144,11 @@ import {
   resolveSidebarThreadStatus,
   searchSidebarThreadsByTitle,
   shouldCreateNewThreadInCurrentProject,
+  sidebarStatusVisuals,
   resolveWorkingStartedAt,
+  SIDEBAR_CHILD_ROLLUP_DOT_CLASS,
+  type SidebarChildRollup,
+  type SidebarChildRollupStatus,
   sortLogicalProjectsForSidebar,
   sortPinnedThreadsForSidebar,
   sortSettledThreadsForSidebar,
@@ -709,6 +720,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
   // rows. The marker can unpin the thread when the server supports pinning.
   pinningSupported: boolean;
   isPinned: boolean;
+  // Threads this one started, as far as the sidebar's current scope knows,
+  // rolled up into a "↳ N" marker. Flat props rather than the family index:
+  // the row is memoized and must not repaint when an unrelated family changes.
+  childCount: number;
+  childUrgentStatus: SidebarChildRollupStatus | null;
   // Present only on pinned cards whose server supports reordering: dnd-kit
   // sortable bag applied to the card root so the whole card drags (the
   // pointer sensor's distance constraint keeps plain clicks working).
@@ -842,60 +858,39 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
     status === "working" || status === "monitoring" || status === "approval" || status === "input";
   const shouldRecede =
     (status === "ready" || isInFlight) && !isUnread && !isWoke && !props.isActive && !isSelected;
-  // Status hues follow the system-wide convention set by sidebar v1 and the
-  // mobile Live Activity/widgets (amber approval, indigo input, sky working)
-  // so a thread reads the same color everywhere it surfaces.
+  // Labels and hues live in sidebarStatusVisuals so every surface that shows a
+  // thread's status (this row, the Threads panel) reads the same. Woke and Done
+  // stay here: they describe an unread ready thread, not what it is doing.
+  const statusVisuals = sidebarStatusVisuals(status);
   const topStatus =
-    status === "working"
+    statusVisuals !== null
       ? {
-          label: "Working",
-          icon: "working" as const,
+          label: statusVisuals.label,
+          icon: status === "working" ? ("working" as const) : null,
           // No shimmer: a label that animates forever is noise in a sidebar
           // full of them (and repaints every vsync on high-refresh displays).
           // Working is a background state, so it rests at the dim end of what
           // the old pulse cycled through; only the thread you have open gets
-          // the label at full strength.
-          className: cn("text-sky-600 dark:text-sky-400", !props.isActive && "opacity-75"),
+          // the label at full strength. Monitoring is calm background presence,
+          // not active progress (monitoring-pill D6), so it stays full strength.
+          className: cn(
+            statusVisuals.className,
+            status === "working" && !props.isActive && "opacity-75",
+          ),
         }
-      : status === "monitoring"
+      : isWoke
         ? {
-            // Monitoring is calm background presence, not active progress
-            // (monitoring-pill D6), so it keeps the label at full strength.
-            label: "Monitoring",
-            icon: null,
-            className: "text-sky-600 dark:text-sky-400",
+            label: "Woke",
+            icon: "woke" as const,
+            className: "text-amber-700 dark:text-amber-300",
           }
-        : status === "approval"
+        : isUnread
           ? {
-              label: "Approval",
-              icon: null,
-              className: "text-amber-700 dark:text-amber-300",
+              label: "Done",
+              icon: "done" as const,
+              className: "text-emerald-700 dark:text-emerald-300",
             }
-          : status === "input"
-            ? {
-                label: "Input",
-                icon: null,
-                className: "text-indigo-600 dark:text-indigo-300",
-              }
-            : status === "failed"
-              ? {
-                  label: "Failed",
-                  icon: null,
-                  className: "text-red-700 dark:text-red-300",
-                }
-              : isWoke
-                ? {
-                    label: "Woke",
-                    icon: "woke" as const,
-                    className: "text-amber-700 dark:text-amber-300",
-                  }
-                : isUnread
-                  ? {
-                      label: "Done",
-                      icon: "done" as const,
-                      className: "text-emerald-700 dark:text-emerald-300",
-                    }
-                  : null;
+          : null;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1228,6 +1223,29 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
       />
     )
   ) : null;
+  // Threads started from this one, folded into the row that started them. The
+  // dot carries the most urgent of their statuses so a blocked child cannot
+  // hide behind a quiet parent.
+  const childRollup =
+    props.childCount > 0 ? (
+      <span
+        role="img"
+        aria-label={`${props.childCount} started ${props.childCount === 1 ? "thread" : "threads"}`}
+        className="inline-flex shrink-0 items-center gap-1 font-mono text-[.7rem] text-secondary-label"
+      >
+        {/* Slim rows take the count alone: the settled/snoozed tails stay quiet. */}
+        {variant === "card" && props.childUrgentStatus !== null ? (
+          <span
+            aria-hidden
+            className={cn(
+              "size-1.5 rounded-full",
+              SIDEBAR_CHILD_ROLLUP_DOT_CLASS[props.childUrgentStatus],
+            )}
+          />
+        ) : null}
+        <span aria-hidden>↳ {props.childCount}</span>
+      </span>
+    ) : null;
 
   if (variant === "slim") {
     return (
@@ -1269,6 +1287,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
               />
             </span>
             {title}
+            {childRollup}
             {pinIndicator}
             {terminalStatusIcon}
             {isRegeneratingTitle ? (
@@ -1432,6 +1451,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
               ) : (
                 <span className="flex-1" />
               )}
+              {childRollup}
               {pinIndicator}
               {/* The visible state owns this slot's width: status at rest,
                   actions on hover/keyboard focus or while the popover is open. Keeping
@@ -1724,6 +1744,7 @@ export default function Sidebar() {
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const threads = useThreadShells();
+  const tombstonesByEnvironment = useThreadTombstonesByEnvironment();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -2022,6 +2043,8 @@ export default function Sidebar() {
     activeThreads,
     snoozedThreads,
     settledThreads,
+    hiddenChildThreads,
+    childRollupByKey,
     snoozeNow,
   } = useMemo(() => {
     const now = `${nowMinute}:00.000Z`;
@@ -2037,11 +2060,57 @@ export default function Sidebar() {
         (scopedProjectKeys === null ||
           scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
     );
+    // Agent-started threads fold into the thread that started them. The family
+    // index is per environment (thread ids only collide across environments)
+    // and is built from the ALREADY-SCOPED list on purpose: under a project
+    // scope a child whose parent is filtered out has no row to fold into, so
+    // it stays a top-level entry instead of vanishing.
+    const shellsByEnvironment = new Map<EnvironmentId, EnvironmentThreadShell[]>();
+    for (const thread of visible) {
+      const bucket = shellsByEnvironment.get(thread.environmentId);
+      if (bucket === undefined) shellsByEnvironment.set(thread.environmentId, [thread]);
+      else bucket.push(thread);
+    }
+    const familyIndexByEnvironment = new Map<EnvironmentId, ThreadFamilyIndex>();
+    const rollupByKey = new Map<string, SidebarChildRollup>();
+    for (const [environmentId, shells] of shellsByEnvironment) {
+      // Tombstones join as connectors: an archived or deleted thread has no row
+      // of its own but still links the threads below it to the row above.
+      const tombstones = tombstonesByEnvironment.get(environmentId);
+      const familyIndex = buildThreadFamilyIndex(
+        shells,
+        tombstones === undefined ? undefined : [...tombstones.values()],
+      );
+      familyIndexByEnvironment.set(environmentId, familyIndex);
+      if (familyIndex.childrenById.size === 0) continue;
+      const shellById = new Map(shells.map((thread) => [thread.id, thread]));
+      const rollups = buildSidebarChildRollups(familyIndex, (threadId) => {
+        const shell = shellById.get(threadId);
+        return shell === undefined ? null : resolveSidebarThreadStatus(shell);
+      });
+      for (const [threadId, rollup] of rollups) {
+        rollupByKey.set(scopedThreadKey(scopeThreadRef(environmentId, threadId)), rollup);
+      }
+    }
+
     const pinned: EnvironmentThreadShell[] = [];
     const active: EnvironmentThreadShell[] = [];
     const snoozed: EnvironmentThreadShell[] = [];
     const settled: EnvironmentThreadShell[] = [];
+    // Kept out of the sections but still searchable: a folded child must be
+    // findable by title, and selecting one navigates to it like any other row.
+    const hiddenChildren: EnvironmentThreadShell[] = [];
     for (const thread of visible) {
+      if (
+        !isSidebarVisibleThread(
+          familyIndexByEnvironment.get(thread.environmentId) ?? EMPTY_THREAD_FAMILY_INDEX,
+          thread,
+          routeThreadKey,
+        )
+      ) {
+        hiddenChildren.push(thread);
+        continue;
+      }
       // Threads on servers without the settlement capability (old server,
       // or descriptor not loaded yet) never classify as settled: the user
       // could neither un-settle nor pin them, so auto-settling them would
@@ -2104,6 +2173,8 @@ export default function Sidebar() {
           firstValidTimestampMs(right.snoozedUntil ?? null),
       ),
       settledThreads: sortSettledThreadsForSidebar(settled),
+      hiddenChildThreads: sortThreadsForSidebar(hiddenChildren),
+      childRollupByKey: rollupByKey,
       snoozeNow: preciseNow,
     };
   }, [
@@ -2111,19 +2182,29 @@ export default function Sidebar() {
     autoSettleOnMerge,
     changeRequestSnapshotByKey,
     nowMinute,
+    routeThreadKey,
     scopedProjectKeys,
     serverConfigs,
     snoozeWakeTick,
     threads,
+    tombstonesByEnvironment,
   ]);
 
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [activeSearchResultIndex, setActiveSearchResultIndex] = useState(0);
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
+  // Folded children trail the sections: search is how you reach a thread that
+  // has no row of its own, so it must see every thread the sidebar knows.
   const searchableThreads = useMemo(
-    () => [...pinnedThreads, ...activeThreads, ...snoozedThreads, ...settledThreads],
-    [activeThreads, pinnedThreads, settledThreads, snoozedThreads],
+    () => [
+      ...pinnedThreads,
+      ...activeThreads,
+      ...snoozedThreads,
+      ...settledThreads,
+      ...hiddenChildThreads,
+    ],
+    [activeThreads, hiddenChildThreads, pinnedThreads, settledThreads, snoozedThreads],
   );
   const threadSearchResults = useMemo(
     () => searchSidebarThreadsByTitle(searchableThreads, threadSearchQuery),
@@ -3707,6 +3788,8 @@ export default function Sidebar() {
                             .threadPinning === true
                         }
                         isPinned={thread.pinnedAt != null}
+                        childCount={childRollupByKey.get(threadKey)?.childCount ?? 0}
+                        childUrgentStatus={childRollupByKey.get(threadKey)?.urgentStatus ?? null}
                         sortable={sortable}
                         snoozeWakeLabelText={
                           section === "snoozed" && thread.snoozedUntil != null

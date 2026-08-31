@@ -164,7 +164,7 @@ const make = Effect.gen(function* () {
 
   const resolveThreadDetail = Effect.fn("resolveThreadDetail")(function* (threadId: ThreadId) {
     return yield* projectionSnapshotQuery
-      .getThreadDetailById(threadId)
+      .getThreadDetailById(threadId, { includeArchived: false })
       .pipe(Effect.map(Option.getOrUndefined));
   });
 
@@ -577,7 +577,7 @@ const make = Effect.gen(function* () {
 
     yield* Effect.gen(function* () {
       const thread = yield* projectionSnapshotQuery
-        .getThreadShellById(input.threadId)
+        .getThreadShellById(input.threadId, { includeArchived: false })
         .pipe(Effect.map(Option.getOrUndefined));
       if (
         !thread ||

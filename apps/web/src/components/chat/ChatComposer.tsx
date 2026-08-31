@@ -575,6 +575,13 @@ export interface ChatComposerProps {
   isConnecting: boolean;
   isSendBusy: boolean;
   sendDisabledReason: string | null;
+  /**
+   * Why the thread cannot accept input at all (archived threads today). Unlike
+   * `sendDisabledReason` this also closes the prompt editor and hides the
+   * model/mode controls, so nothing implies a send is coming. Stop stays live:
+   * a turn already running has to remain interruptible.
+   */
+  readOnlyReason: string | null;
   isPreparingWorktree: boolean;
   externalDrawerAttached: boolean;
   environmentUnavailable: {
@@ -689,6 +696,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isConnecting,
     isSendBusy,
     sendDisabledReason: externalSendDisabledReason,
+    readOnlyReason,
     isPreparingWorktree,
     environmentUnavailable,
     activePendingApproval,
@@ -760,8 +768,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         environmentId,
       })
     : null;
+  const isReadOnly = readOnlyReason !== null;
+  // Read-only wins over every transient reason: it is the one state no
+  // in-composer action can clear.
   const sendDisabledReason =
-    externalSendDisabledReason ?? (activePendingProgress ? null : attachmentBlockReason);
+    readOnlyReason ??
+    externalSendDisabledReason ??
+    (activePendingProgress ? null : attachmentBlockReason);
   const isSendDisabled = sendDisabledReason !== null;
 
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
@@ -2580,8 +2593,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // ------------------------------------------------------------------
   // Callbacks: images
   // ------------------------------------------------------------------
+  // The choke point for every image that reaches the draft (paste and drop
+  // both land here), so the read-only check belongs here rather than at each
+  // caller: an archived thread cannot run a turn, so it takes no attachments.
   const addComposerImages = async (files: File[]) => {
-    if (!activeThreadId || files.length === 0) return;
+    if (!activeThreadId || files.length === 0 || isReadOnly) return;
     if (pendingUserInputs.length > 0) {
       toastManager.add({
         type: "error",
@@ -2699,6 +2715,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (
       text.length === 0 ||
       isConnecting ||
+      isReadOnly ||
       isComposerApprovalState ||
       pendingUserInputs.length > 0 ||
       projectSelectionRequired
@@ -2815,6 +2832,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         composerEditorRef.current?.focusAt(cursor);
       },
       addDroppedFiles: (files: File[]) => {
+        if (isReadOnly) return;
         void addComposerImages(files);
         focusComposer();
       },
@@ -2849,7 +2867,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         );
       },
       addTerminalContext: (selection: TerminalContextSelection) => {
-        if (!activeThread) return;
+        if (!activeThread || isReadOnly) return;
         const snapshot = composerEditorRef.current?.readSnapshot() ?? {
           value: promptRef.current,
           cursor: composerCursor,
@@ -2925,6 +2943,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       focusComposer,
       isConnecting,
       isComposerApprovalState,
+      isReadOnly,
       pendingUserInputs.length,
       projectSelectionRequired,
       applyPromptReplacement,
@@ -3140,7 +3159,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   type="button"
                   className={cn(
                     "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-[14px] focus:outline-none",
-                    (activePendingProgress ? activePendingProgress.customAnswer : prompt.trim())
+                    !isReadOnly &&
+                      (activePendingProgress ? activePendingProgress.customAnswer : prompt.trim())
                       ? "text-foreground"
                       : "text-placeholder",
                   )}
@@ -3148,11 +3168,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   onClick={expandMobileComposer}
                   aria-label="Expand composer"
                 >
-                  {activePendingProgress
-                    ? activePendingProgress.customAnswer ||
-                      "Type your own answer, or leave this blank to use the selected option"
-                    : prompt.trim() ||
-                      (noProviderAvailable ? "Enable a provider in Settings" : "Ask anything...")}
+                  {readOnlyReason ??
+                    (activePendingProgress
+                      ? activePendingProgress.customAnswer ||
+                        "Type your own answer, or leave this blank to use the selected option"
+                      : prompt.trim() ||
+                        (noProviderAvailable
+                          ? "Enable a provider in Settings"
+                          : "Ask anything..."))}
                 </button>
                 {inlineTasksBadge}
                 {inlineStashBadge}
@@ -3387,7 +3410,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 <ComposerPromptEditor
                   editorRef={composerEditorRef}
                   value={
-                    isComposerApprovalState
+                    isComposerApprovalState || isReadOnly
                       ? ""
                       : activePendingProgress
                         ? activePendingProgress.customAnswer
@@ -3406,7 +3429,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   onCommandKeyDown={onComposerCommandKey}
                   onPaste={onComposerPaste}
                   placeholder={
-                    isComposerApprovalState
+                    readOnlyReason ??
+                    (isComposerApprovalState
                       ? (activePendingApproval?.detail ??
                         "Resolve this approval request to continue")
                       : activePendingProgress
@@ -3419,9 +3443,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? "Enable a provider in Settings to send a message"
                               : phase === "disconnected"
                                 ? DISCONNECTED_COMPOSER_PLACEHOLDER
-                                : "Ask anything, @tag files/folders, $use skills, or / for commands"
+                                : "Ask anything, @tag files/folders, $use skills, or / for commands")
                   }
-                  disabled={isConnecting || isComposerApprovalState || projectSelectionRequired}
+                  disabled={
+                    isConnecting ||
+                    isReadOnly ||
+                    isComposerApprovalState ||
+                    projectSelectionRequired
+                  }
                 />
                 {showMobilePendingAnswerActions ? (
                   <div
@@ -3472,8 +3501,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   showMobilePendingAnswerActions && "hidden sm:flex",
                 )}
               >
+                {/* Model and mode controls only configure the next turn, so
+                    they go away while the thread is read-only. The empty
+                    flex-1 spacer keeps Stop pinned to the right. */}
                 <div className="-m-1 -ms-3.5 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto p-1 ps-3.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                  {noProviderAvailable ? (
+                  {isReadOnly ? null : noProviderAvailable ? (
                     <Button
                       type="button"
                       size="sm"
@@ -3512,7 +3544,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     />
                   )}
 
-                  {isComposerFooterCompact ? (
+                  {isReadOnly ? null : isComposerFooterCompact ? (
                     <CompactComposerControlsMenu
                       interactionMode={interactionMode}
                       runtimeMode={runtimeMode}
