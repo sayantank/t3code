@@ -1,6 +1,8 @@
 import * as React from "react";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
-import type { ContextMenuItem } from "@t3tools/contracts";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ThreadFamilyIndex } from "@t3tools/client-runtime/state/thread-tree";
+import type { ContextMenuItem, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import {
   activeThreadAnchorTimestampMs,
@@ -504,6 +506,191 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
     return "monitoring";
   }
   return "ready";
+}
+
+export interface SidebarStatusVisuals {
+  readonly label: string;
+  readonly className: string;
+}
+
+/**
+ * Label and hue for a status that has something to say. Status hues follow the
+ * system-wide convention set by sidebar v1 and the mobile Live Activity/widgets
+ * (amber approval, indigo input, sky working) so a thread reads the same color
+ * everywhere it surfaces — the sidebar row and the Threads panel both take
+ * their labels from here. Ready is the unlabeled resting state, so it returns
+ * null and each surface fills the slot with its own fallback.
+ */
+export function sidebarStatusVisuals(status: SidebarThreadStatus): SidebarStatusVisuals | null {
+  switch (status) {
+    case "working":
+      return { label: "Working", className: "text-sky-600 dark:text-sky-400" };
+    case "monitoring":
+      return { label: "Monitoring", className: "text-sky-600 dark:text-sky-400" };
+    case "approval":
+      return { label: "Approval", className: "text-amber-700 dark:text-amber-300" };
+    case "input":
+      return { label: "Input", className: "text-indigo-600 dark:text-indigo-300" };
+    case "failed":
+      return { label: "Failed", className: "text-red-700 dark:text-red-300" };
+    case "ready":
+      return null;
+  }
+}
+
+// ── Agent-started threads in the sidebar ────────────────────────────
+// A thread an agent started lives under the thread that started it: the
+// sidebar lists family roots, and the parent's row carries a "↳ N" rollup.
+
+export type SidebarChildRollupStatus = "failed" | "approval" | "input" | "working";
+
+/** Statuses a rollup can report, most urgent first. */
+const SIDEBAR_CHILD_ROLLUP_ORDER: ReadonlyArray<SidebarChildRollupStatus> = [
+  "failed",
+  "approval",
+  "input",
+  "working",
+];
+
+/** Dot hues track the status labels above, one step brighter so a 6px dot reads. */
+export const SIDEBAR_CHILD_ROLLUP_DOT_CLASS: Record<SidebarChildRollupStatus, string> = {
+  failed: "bg-red-600 dark:bg-red-400",
+  approval: "bg-amber-600 dark:bg-amber-400",
+  input: "bg-indigo-600 dark:bg-indigo-400",
+  working: "bg-sky-600 dark:bg-sky-400",
+};
+
+/** The one status a parent row shows for all its children. Monitoring folds
+    into working (same hue, and the rollup has no room for the distinction);
+    a family where nothing is live reports null and shows no dot. */
+export function mostUrgentChildStatus(
+  statuses: ReadonlyArray<SidebarThreadStatus>,
+): SidebarChildRollupStatus | null {
+  let bestRank = SIDEBAR_CHILD_ROLLUP_ORDER.length;
+  for (const status of statuses) {
+    const candidate = status === "monitoring" ? "working" : status === "ready" ? null : status;
+    if (candidate === null) continue;
+    const rank = SIDEBAR_CHILD_ROLLUP_ORDER.indexOf(candidate);
+    if (rank < bestRank) bestRank = rank;
+  }
+  return SIDEBAR_CHILD_ROLLUP_ORDER[bestRank] ?? null;
+}
+
+/** Folds two already-resolved rollups into the more urgent of the two, so a
+    subtree's status can be combined in one pass instead of re-reading every
+    descendant's status per row. */
+export function moreUrgentRollupStatus(
+  left: SidebarChildRollupStatus | null,
+  right: SidebarChildRollupStatus | null,
+): SidebarChildRollupStatus | null {
+  if (left === null) return right;
+  if (right === null) return left;
+  return SIDEBAR_CHILD_ROLLUP_ORDER.indexOf(left) <= SIDEBAR_CHILD_ROLLUP_ORDER.indexOf(right)
+    ? left
+    : right;
+}
+
+export interface SidebarChildRollup {
+  /** Live threads below this one, at any depth. Connectors are not threads. */
+  readonly childCount: number;
+  readonly urgentStatus: SidebarChildRollupStatus | null;
+}
+
+const EMPTY_CHILD_ROLLUPS: ReadonlyMap<ThreadId, SidebarChildRollup> = Object.freeze(new Map());
+
+/**
+ * The `↳ N` rollup for every thread with live threads below it. The count is
+ * DESCENDANTS, not direct children: an archived or deleted thread in the
+ * middle of a family enters the index as a connector, contributing nothing of
+ * its own while keeping the threads below it attached to the nearest live
+ * ancestor's row.
+ *
+ * One post-order pass over the forest visits each node exactly once, whatever
+ * the shape and however many rows read the result. `statusOf` is only asked
+ * about threads that are actually counted.
+ */
+export function buildSidebarChildRollups(
+  index: ThreadFamilyIndex,
+  statusOf: (threadId: ThreadId) => SidebarThreadStatus | null,
+): ReadonlyMap<ThreadId, SidebarChildRollup> {
+  if (index.childrenById.size === 0) return EMPTY_CHILD_ROLLUPS;
+
+  const rollups = new Map<ThreadId, SidebarChildRollup>();
+  const visited = new Set<ThreadId>();
+  for (const rootId of index.childrenById.keys()) {
+    if (index.parentById.has(rootId) || visited.has(rootId)) continue;
+    visited.add(rootId);
+    const stack: { readonly threadId: ThreadId; childIndex: number }[] = [
+      { threadId: rootId, childIndex: 0 },
+    ];
+    while (stack.length > 0) {
+      const frame = stack.at(-1)!;
+      const children = index.childrenById.get(frame.threadId);
+      if (children !== undefined && frame.childIndex < children.length) {
+        const childId = children[frame.childIndex]!;
+        frame.childIndex += 1;
+        if (!visited.has(childId)) {
+          visited.add(childId);
+          stack.push({ threadId: childId, childIndex: 0 });
+        }
+        continue;
+      }
+
+      stack.pop();
+      if (children === undefined) continue;
+      let childCount = 0;
+      let urgentStatus: SidebarChildRollupStatus | null = null;
+      for (const childId of children) {
+        const descendants = rollups.get(childId);
+        if (descendants !== undefined) {
+          childCount += descendants.childCount;
+          urgentStatus = moreUrgentRollupStatus(urgentStatus, descendants.urgentStatus);
+        }
+        if (index.connectorIds.has(childId)) continue;
+        childCount += 1;
+        const status = statusOf(childId);
+        if (status !== null) {
+          urgentStatus = moreUrgentRollupStatus(urgentStatus, mostUrgentChildStatus([status]));
+        }
+      }
+      if (childCount > 0) rollups.set(frame.threadId, { childCount, urgentStatus });
+    }
+  }
+  return rollups;
+}
+
+type SidebarVisibilityThread = {
+  readonly id: ThreadId;
+  readonly environmentId: EnvironmentId;
+  readonly pinnedAt?: string | null | undefined;
+};
+
+/**
+ * Whether a thread gets its own sidebar entry. Agent-started threads fold into
+ * the nearest LIVE thread above them, which may be several links up: an
+ * archived or deleted thread in between is a connector, so it keeps the chain
+ * intact without offering a row to fold into. Three ways back out: no live
+ * ancestor at all (every one archived, deleted, or outside the current scope),
+ * pinning as the explicit way to promote one child, and the thread you have
+ * open always shows (same rule the settled tail uses for the route thread).
+ */
+export function isSidebarVisibleThread(
+  index: ThreadFamilyIndex,
+  thread: SidebarVisibilityThread,
+  routeThreadKey: string | null,
+): boolean {
+  if (thread.pinnedAt != null) return true;
+  if (scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === routeThreadKey) {
+    return true;
+  }
+  const visited = new Set<ThreadId>([thread.id]);
+  let ancestorId = index.parentById.get(thread.id);
+  while (ancestorId !== undefined && !visited.has(ancestorId)) {
+    if (!index.connectorIds.has(ancestorId)) return false;
+    visited.add(ancestorId);
+    ancestorId = index.parentById.get(ancestorId);
+  }
+  return true;
 }
 
 /** NaN-safe Date.parse for sort comparators: a malformed timestamp must not

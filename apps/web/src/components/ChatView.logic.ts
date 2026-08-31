@@ -457,6 +457,27 @@ export function isBranchMismatchDismissedForSession(key: string | null): boolean
   return key !== null && sessionDismissedBranchMismatchKeys.has(key);
 }
 
+export const ARCHIVED_THREAD_READ_ONLY_REASON = "This thread is archived and read-only";
+
+/**
+ * Why the composer refuses input for the routed thread, or `null` when it
+ * accepts input. Archived threads are the only read-only case: the server will
+ * not start a turn for one, so a send would hang on "Working" forever.
+ *
+ * Reads `archivedAt` off the merged thread rather than the shell — the live
+ * shell snapshot drops archived threads entirely, and unarchiving puts the
+ * shell back, which is what flips this reason away again.
+ */
+export function resolveComposerReadOnlyReason(input: {
+  isServerThread: boolean;
+  thread: Pick<Thread, "archivedAt"> | null | undefined;
+}): string | null {
+  if (!input.isServerThread) {
+    return null;
+  }
+  return input.thread?.archivedAt != null ? ARCHIVED_THREAD_READ_ONLY_REASON : null;
+}
+
 export function threadHasStarted(thread: Thread | null | undefined): boolean {
   return Boolean(
     thread && (thread.latestTurn !== null || thread.messages.length > 0 || thread.session !== null),

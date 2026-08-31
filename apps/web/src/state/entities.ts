@@ -5,11 +5,15 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import {
+  EMPTY_THREAD_FAMILY_INDEX,
   type EnvironmentThreadStatus,
   mergeEnvironmentThread,
+  type ThreadFamilyIndex,
 } from "@t3tools/client-runtime/state/threads";
 import type {
   OrchestrationMessage,
+  OrchestrationThreadShell,
+  OrchestrationThreadTombstone,
   OrchestrationProposedPlan,
   OrchestrationSession,
   OrchestrationThreadActivity,
@@ -24,7 +28,11 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom } from "./server";
 import { allEnvironmentShellsBootstrappedAtom } from "./shell";
-import { environmentThreadDetails, environmentThreadShells } from "./threads";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadTombstonesByEnvironmentAtom,
+} from "./threads";
 
 const EMPTY_PROJECT_REFS: ReadonlyArray<ScopedProjectRef> = Object.freeze([]);
 const EMPTY_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
@@ -61,6 +69,17 @@ const EMPTY_PROPOSED_PLANS_ATOM = Atom.make(EMPTY_PROPOSED_PLANS).pipe(
 );
 const EMPTY_SESSION_ATOM = Atom.make<OrchestrationSession | null>(null).pipe(
   Atom.withLabel("web-thread-session:empty"),
+);
+const EMPTY_THREAD_INDEX: ReadonlyMap<ThreadId, OrchestrationThreadShell> = new Map();
+const EMPTY_THREAD_INDEX_ATOM = Atom.make(EMPTY_THREAD_INDEX).pipe(
+  Atom.withLabel("web-environment-thread-index:empty"),
+);
+const EMPTY_THREAD_FAMILY_INDEX_ATOM = Atom.make(EMPTY_THREAD_FAMILY_INDEX).pipe(
+  Atom.withLabel("web-thread-family-index:empty"),
+);
+const EMPTY_THREAD_TOMBSTONE_INDEX: ReadonlyMap<ThreadId, OrchestrationThreadTombstone> = new Map();
+const EMPTY_THREAD_TOMBSTONE_INDEX_ATOM = Atom.make(EMPTY_THREAD_TOMBSTONE_INDEX).pipe(
+  Atom.withLabel("web-environment-thread-tombstones:empty"),
 );
 
 export const activeEnvironmentIdAtom = Atom.make<EnvironmentId | null>(null).pipe(
@@ -105,6 +124,49 @@ export function useEnvironmentThreadRefs(
     environmentId === null
       ? EMPTY_THREAD_REFS_ATOM
       : environmentThreadShells.environmentThreadRefsAtom(environmentId),
+  );
+}
+
+/** Every loaded thread shell in one environment, by id. For surfaces that read a
+    handful of threads at once and would otherwise hold one subscription each. */
+export function useEnvironmentThreadIndex(
+  environmentId: EnvironmentId | null,
+): ReadonlyMap<ThreadId, OrchestrationThreadShell> {
+  return useAtomValue(
+    environmentId === null
+      ? EMPTY_THREAD_INDEX_ATOM
+      : environmentThreadShells.environmentThreadIndexAtom(environmentId),
+  );
+}
+
+/** Tombstones for the threads an environment's live threads descend from, by id.
+    A tombstone stands in for a thread that was archived or deleted but still
+    connects its family; the family index already folds these in as connectors. */
+export function useEnvironmentThreadTombstones(
+  environmentId: EnvironmentId | null,
+): ReadonlyMap<ThreadId, OrchestrationThreadTombstone> {
+  return useAtomValue(
+    environmentId === null
+      ? EMPTY_THREAD_TOMBSTONE_INDEX_ATOM
+      : environmentThreadShells.environmentThreadTombstonesAtom(environmentId),
+  );
+}
+
+/** The same tombstones for every environment at once, for surfaces that span
+    environments and cannot hold one subscription per environment. */
+export function useThreadTombstonesByEnvironment(): ReadonlyMap<
+  EnvironmentId,
+  ReadonlyMap<ThreadId, OrchestrationThreadTombstone>
+> {
+  return useAtomValue(threadTombstonesByEnvironmentAtom);
+}
+
+/** Parent/child pointers for every loaded thread in one environment, for the Threads surface. */
+export function useThreadFamilyIndex(environmentId: EnvironmentId | null): ThreadFamilyIndex {
+  return useAtomValue(
+    environmentId === null
+      ? EMPTY_THREAD_FAMILY_INDEX_ATOM
+      : environmentThreadShells.environmentThreadFamilyIndexAtom(environmentId),
   );
 }
 

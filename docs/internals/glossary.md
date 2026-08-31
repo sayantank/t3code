@@ -42,6 +42,10 @@ A single user-to-assistant work cycle inside a thread. It starts with user input
 
 A user-visible log item attached to a thread. In [the contracts][1], activities cover important non-message events like approvals, tool actions, and failures. They are projected into thread state in [projector.ts][4].
 
+#### Thread family
+
+A thread together with every thread reachable from it through `sourceThreadId`, in both directions: the thread that started it, that thread's own starter, and every thread started from any of them. It is derived on the client in `packages/client-runtime/src/state/threadTree.ts` and never stored; a parent that was archived or deleted drops out of the index and its children become roots.
+
 ### Orchestration
 
 Orchestration is the server-side domain layer that turns runtime activity into stable app state. The main entry point is [OrchestrationEngine.ts][7], with core logic in [decider.ts][8] and [projector.ts][4].

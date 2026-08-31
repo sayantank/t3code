@@ -41,6 +41,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   LinkIcon,
+  ListTreeIcon,
   MessageSquareIcon,
   PaletteIcon,
   ServerIcon,
@@ -585,7 +586,7 @@ function OpenCommandPaletteDialog(props: {
   const { environments } = useEnvironments();
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
+  const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread, routeThreadRef } =
     useHandleNewThread();
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
@@ -1537,6 +1538,27 @@ function OpenCommandPaletteDialog(props: {
       openOverlayMode("files");
     },
   });
+
+  // Only a saved thread has a family; a draft has no parent and no children.
+  if (routeThreadRef) {
+    actionItems.push({
+      kind: "action",
+      value: "action:show-thread-family",
+      searchTerms: [
+        "thread family",
+        "parent thread",
+        "child threads",
+        "threads panel",
+        "related threads",
+      ],
+      title: "Show thread family",
+      icon: <ListTreeIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "threads.toggle",
+      run: async () => {
+        useRightPanelStore.getState().open(routeThreadRef, "threads");
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

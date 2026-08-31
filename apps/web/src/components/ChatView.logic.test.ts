@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { Thread, ThreadShell } from "../types";
 import {
+  ARCHIVED_THREAD_READ_ONLY_REASON,
   MAX_HIDDEN_MOUNTED_PREVIEW_THREADS,
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
   branchMismatchKey,
@@ -27,6 +28,7 @@ import {
   reconcileMountedTerminalThreadIds,
   reconcileRetainedMountedThreadIds,
   resolveBackgroundDraftWorkspaceOptions,
+  resolveComposerReadOnlyReason,
   resolveDraftPromotionNavigationTarget,
   resolveThreadMetadataUpdateForNextTurn,
   resolveSendEnvMode,
@@ -902,5 +904,32 @@ describe("hasServerAcknowledgedLocalDispatch", () => {
     expect(hasServerAcknowledgedLocalDispatch({ ...common, hasPendingApproval: true })).toBe(true);
     expect(hasServerAcknowledgedLocalDispatch({ ...common, hasPendingUserInput: true })).toBe(true);
     expect(hasServerAcknowledgedLocalDispatch({ ...common, threadError: "failed" })).toBe(true);
+  });
+});
+
+describe("resolveComposerReadOnlyReason", () => {
+  it("blocks the composer for an archived server thread", () => {
+    expect(
+      resolveComposerReadOnlyReason({
+        isServerThread: true,
+        thread: makeThread({ archivedAt: now }),
+      }),
+    ).toBe(ARCHIVED_THREAD_READ_ONLY_REASON);
+  });
+
+  it("allows input once the thread is unarchived", () => {
+    expect(
+      resolveComposerReadOnlyReason({ isServerThread: true, thread: makeThread() }),
+    ).toBeNull();
+  });
+
+  it("never blocks a local draft, which has no server archive state", () => {
+    expect(
+      resolveComposerReadOnlyReason({
+        isServerThread: false,
+        thread: makeThread({ archivedAt: now }),
+      }),
+    ).toBeNull();
+    expect(resolveComposerReadOnlyReason({ isServerThread: true, thread: null })).toBeNull();
   });
 });

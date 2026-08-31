@@ -109,6 +109,7 @@ function renderTabs(
       onAddDiff={() => undefined}
       onAddFiles={() => undefined}
       onAddAgents={() => undefined}
+      onAddThreads={() => undefined}
       liveAgentCount={0}
       browserAvailable
       terminalAvailable={false}
@@ -116,6 +117,7 @@ function renderTabs(
       filesAvailable={false}
       pullRequestAvailable={false}
       agentsAvailable={false}
+      threadsAvailable={false}
     >
       <div>content</div>
     </RightPanelTabs>,
@@ -145,15 +147,63 @@ describe("RightPanelTabs preview favicon", () => {
   });
 });
 
+function renderLauncher() {
+  return renderToStaticMarkup(
+    <RightPanelTabs
+      mode="inline"
+      surfaces={[]}
+      activeSurfaceId={null}
+      pendingSurfaceIds={new Set()}
+      previewSessions={{}}
+      desktopByTabId={{}}
+      terminalLabelsById={new Map()}
+      onActivate={() => undefined}
+      onCloseSurface={() => undefined}
+      onCloseOtherSurfaces={() => undefined}
+      onCloseSurfacesToRight={() => undefined}
+      onCloseAllSurfaces={() => undefined}
+      onCopyFilePath={() => undefined}
+      onAddBrowser={() => undefined}
+      onAddTerminal={() => undefined}
+      onAddPullRequest={() => undefined}
+      onAddDiff={() => undefined}
+      onAddFiles={() => undefined}
+      onAddAgents={() => undefined}
+      onAddThreads={() => undefined}
+      liveAgentCount={0}
+      browserAvailable={false}
+      terminalAvailable={false}
+      diffAvailable={false}
+      filesAvailable={false}
+      pullRequestAvailable={false}
+      agentsAvailable
+      threadsAvailable
+    >
+      <div>content</div>
+    </RightPanelTabs>,
+  );
+}
+
+describe("RightPanelTabs surface launcher", () => {
+  it("offers Threads on R and lets the composer release that letter", () => {
+    const html = renderLauncher();
+    expect(html).toContain("Threads");
+    expect(html).toContain("Parent and child threads.");
+    expect(html).toContain('data-surface-launcher-keys="AR"');
+  });
+});
+
 describe("surface shortcuts", () => {
   const actions = [
     { shortcut: "B", available: true, label: "Browser" },
     { shortcut: "D", available: false, label: "Diff" },
+    { shortcut: "R", available: true, label: "Threads" },
   ] as const;
 
   it("matches available surface shortcuts case-insensitively", () => {
     expect(surfaceShortcutActionForKey(actions, shortcutEvent("b"))).toBe(actions[0]);
     expect(surfaceShortcutActionForKey(actions, shortcutEvent("B"))).toBe(actions[0]);
+    expect(surfaceShortcutActionForKey(actions, shortcutEvent("r"))).toBe(actions[2]);
   });
 
   it("does not activate unavailable surfaces", () => {

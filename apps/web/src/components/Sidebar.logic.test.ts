@@ -5,6 +5,7 @@ import {
   archiveSelectedThreadEntries,
   buildBulkTitleRegenerationContextMenuItem,
   buildMultiSelectThreadContextMenuItems,
+  buildSidebarChildRollups,
   createThreadJumpHintVisibilityController,
   getSidebarThreadIdsToPrewarm,
   getVisibleSidebarThreadIds,
@@ -15,7 +16,9 @@ import {
   hasUnseenCompletion,
   isContextMenuPointerDown,
   isSidebarNestedLinkClick,
+  isSidebarVisibleThread,
   isTrailingDoubleClick,
+  mostUrgentChildStatus,
   orderItemsByPreferredIds,
   resolveProjectStatusIndicator,
   resolveSidebarStageBadgeLabel,
@@ -36,8 +39,11 @@ import {
   sortProjectsForSidebar,
   sortScopedProjectsForSidebar,
   shouldCreateNewThreadInCurrentProject,
+  type SidebarThreadStatus,
   THREAD_JUMP_HINT_SHOW_DELAY_MS,
 } from "./Sidebar.logic";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { buildThreadFamilyIndex } from "@t3tools/client-runtime/state/thread-tree";
 import {
   EnvironmentId,
   OrchestrationLatestTurn,
@@ -760,6 +766,135 @@ describe("resolveSidebarThreadStatus", () => {
 
   it("defaults to ready with no session", () => {
     expect(resolveSidebarThreadStatus({ ...idle, session: null })).toBe("ready");
+  });
+});
+
+describe("isSidebarVisibleThread", () => {
+  const parent = ThreadId.make("parent");
+  const child = ThreadId.make("child");
+  const index = buildThreadFamilyIndex([
+    { id: parent, createdAt: "2026-03-09T08:00:00.000Z" },
+    { id: child, sourceThreadId: parent, createdAt: "2026-03-09T09:00:00.000Z" },
+  ]);
+  const familyThread = (id: ThreadId, pinnedAt: string | null = null) => ({
+    id,
+    environmentId: localEnvironmentId,
+    pinnedAt,
+  });
+
+  it("keeps the thread that started others", () => {
+    expect(isSidebarVisibleThread(index, familyThread(parent), null)).toBe(true);
+  });
+
+  it("folds a child under its loaded parent", () => {
+    expect(isSidebarVisibleThread(index, familyThread(child), null)).toBe(false);
+  });
+
+  it("keeps a child whose parent is archived, deleted, or out of scope", () => {
+    const orphanIndex = buildThreadFamilyIndex([
+      { id: child, sourceThreadId: parent, createdAt: "2026-03-09T09:00:00.000Z" },
+    ]);
+    expect(isSidebarVisibleThread(orphanIndex, familyThread(child), null)).toBe(true);
+  });
+
+  it("keeps a pinned child", () => {
+    expect(
+      isSidebarVisibleThread(index, familyThread(child, "2026-03-09T10:00:00.000Z"), null),
+    ).toBe(true);
+  });
+
+  it("keeps the child the user has open", () => {
+    expect(
+      isSidebarVisibleThread(
+        index,
+        familyThread(child),
+        scopedThreadKey(scopeThreadRef(localEnvironmentId, child)),
+      ),
+    ).toBe(true);
+  });
+
+  // A → P → J with P archived or deleted: J still belongs under A's row.
+  const ancestor = ThreadId.make("ancestor");
+  const grandchild = ThreadId.make("grandchild");
+
+  it("folds a thread through an archived or deleted thread in between", () => {
+    const throughTombstone = buildThreadFamilyIndex(
+      [
+        { id: ancestor, createdAt: "2026-03-09T08:00:00.000Z" },
+        { id: grandchild, sourceThreadId: parent, createdAt: "2026-03-09T10:00:00.000Z" },
+      ],
+      [{ id: parent, sourceThreadId: ancestor, createdAt: "2026-03-09T09:00:00.000Z" }],
+    );
+    expect(isSidebarVisibleThread(throughTombstone, familyThread(grandchild), null)).toBe(false);
+  });
+
+  it("promotes a thread whose whole ancestor chain is gone", () => {
+    const allTombstones = buildThreadFamilyIndex(
+      [{ id: grandchild, sourceThreadId: parent, createdAt: "2026-03-09T10:00:00.000Z" }],
+      [
+        { id: ancestor, createdAt: "2026-03-09T08:00:00.000Z" },
+        { id: parent, sourceThreadId: ancestor, createdAt: "2026-03-09T09:00:00.000Z" },
+      ],
+    );
+    expect(isSidebarVisibleThread(allTombstones, familyThread(grandchild), null)).toBe(true);
+  });
+});
+
+describe("buildSidebarChildRollups", () => {
+  const ancestor = ThreadId.make("ancestor");
+  const gone = ThreadId.make("gone");
+  const grandchild = ThreadId.make("grandchild");
+  const sibling = ThreadId.make("sibling");
+  // A → (X, P) with P a tombstone that started J.
+  const index = buildThreadFamilyIndex(
+    [
+      { id: ancestor, createdAt: "2026-03-09T08:00:00.000Z" },
+      { id: sibling, sourceThreadId: ancestor, createdAt: "2026-03-09T09:00:00.000Z" },
+      { id: grandchild, sourceThreadId: gone, createdAt: "2026-03-09T11:00:00.000Z" },
+    ],
+    [{ id: gone, sourceThreadId: ancestor, createdAt: "2026-03-09T10:00:00.000Z" }],
+  );
+  const statusById = new Map<ThreadId, SidebarThreadStatus>([
+    [sibling, "ready"],
+    [grandchild, "approval"],
+  ]);
+  const rollups = buildSidebarChildRollups(index, (id) => statusById.get(id) ?? null);
+
+  it("counts live descendants through a tombstone, and reports their urgency", () => {
+    expect(rollups.get(ancestor)).toEqual({ childCount: 2, urgentStatus: "approval" });
+  });
+
+  it("counts a tombstone's own descendants but never the tombstone itself", () => {
+    expect(rollups.get(gone)).toEqual({ childCount: 1, urgentStatus: "approval" });
+  });
+
+  it("reports nothing for a thread that started nothing", () => {
+    expect(rollups.get(sibling)).toBeUndefined();
+    expect(rollups.get(grandchild)).toBeUndefined();
+  });
+
+  it("still rolls up plain direct children", () => {
+    const plain = buildThreadFamilyIndex([
+      { id: ancestor, createdAt: "2026-03-09T08:00:00.000Z" },
+      { id: sibling, sourceThreadId: ancestor, createdAt: "2026-03-09T09:00:00.000Z" },
+      { id: grandchild, sourceThreadId: ancestor, createdAt: "2026-03-09T10:00:00.000Z" },
+    ]);
+    expect(
+      buildSidebarChildRollups(plain, (id) => statusById.get(id) ?? null).get(ancestor),
+    ).toEqual({ childCount: 2, urgentStatus: "approval" });
+  });
+});
+
+describe("mostUrgentChildStatus", () => {
+  it("reports the most urgent status, with monitoring folded into working", () => {
+    expect(mostUrgentChildStatus(["working", "approval", "failed", "input"])).toBe("failed");
+    expect(mostUrgentChildStatus(["working", "input", "approval"])).toBe("approval");
+    expect(mostUrgentChildStatus(["ready", "monitoring"])).toBe("working");
+  });
+
+  it("reports nothing when no child is active", () => {
+    expect(mostUrgentChildStatus([])).toBe(null);
+    expect(mostUrgentChildStatus(["ready", "ready"])).toBe(null);
   });
 });
 
