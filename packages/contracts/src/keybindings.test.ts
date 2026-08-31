@@ -129,6 +129,18 @@ it.effect("rejects invalid command values", () =>
   }),
 );
 
+it.effect("rejects the removed threads toggle command", () =>
+  Effect.gen(function* () {
+    const result = yield* Effect.exit(
+      decode(KeybindingRule, {
+        key: "mod+t",
+        command: "threads.toggle",
+      }),
+    );
+    assert.strictEqual(result._tag, "Failure");
+  }),
+);
+
 it.effect("accepts dynamic script run commands", () =>
   Effect.gen(function* () {
     const parsed = yield* decode(KeybindingRule, {

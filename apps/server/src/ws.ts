@@ -620,6 +620,7 @@ const makeWsRpcLayer = (
                 kind: "thread-removed" as const,
                 sequence: event.sequence,
                 threadId: event.payload.threadId,
+                reason: event.type === "thread.archived" ? "archived" : "deleted",
               }),
             );
           case "thread.unarchived":
@@ -701,7 +702,7 @@ const makeWsRpcLayer = (
         retryShellProjectionRead(
           "thread",
           threadId,
-          projectionSnapshotQuery.getThreadShellById(threadId),
+          projectionSnapshotQuery.getThreadShellById(threadId, { includeArchived: false }),
         ).pipe(
           Effect.map(
             Option.flatMap((thread) =>
@@ -914,21 +915,23 @@ const makeWsRpcLayer = (
               // fail because this cleanup read blipped, so a failed read
               // logs and skips the stop instead of propagating.
               const shouldStopSessionAfterCommand = parkingCommand
-                ? yield* projectionSnapshotQuery.getThreadShellById(parkingCommand.threadId).pipe(
-                    Effect.map(
-                      Option.match({
-                        onNone: () => false,
-                        onSome: (thread) =>
-                          thread.session !== null && thread.session.status !== "stopped",
-                      }),
-                    ),
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning(
-                        "failed to read thread session state before session-stop check",
-                        { threadId: parkingCommand.threadId, cause },
-                      ).pipe(Effect.as(false)),
-                    ),
-                  )
+                ? yield* projectionSnapshotQuery
+                    .getThreadShellById(parkingCommand.threadId, { includeArchived: false })
+                    .pipe(
+                      Effect.map(
+                        Option.match({
+                          onNone: () => false,
+                          onSome: (thread) =>
+                            thread.session !== null && thread.session.status !== "stopped",
+                        }),
+                      ),
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning(
+                          "failed to read thread session state before session-stop check",
+                          { threadId: parkingCommand.threadId, cause },
+                        ).pipe(Effect.as(false)),
+                      ),
+                    )
                 : false;
               const result = yield* dispatchNormalizedCommand(normalizedCommand).pipe(
                 Effect.tapError(() => cleanupFailedUploadedAttachments(command, normalizedCommand)),
@@ -1786,7 +1789,7 @@ const makeWsRpcLayer = (
                 });
               }
               const thread = yield* projectionSnapshotQuery
-                .getThreadShellById(input.resource.threadId)
+                .getThreadShellById(input.resource.threadId, { includeArchived: false })
                 .pipe(
                   Effect.mapError(
                     (cause) =>

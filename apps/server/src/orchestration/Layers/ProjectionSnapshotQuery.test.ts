@@ -481,7 +481,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         },
       ]);
 
-      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"));
+      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"), {
+        includeArchived: true,
+      });
       assert.equal(threadDetail._tag, "Some");
       if (threadDetail._tag === "Some") {
         assert.deepEqual(threadDetail.value, snapshot.threads[0]);
@@ -664,6 +666,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
 
         const archivedDetail = yield* snapshotQuery.getThreadDetailById(
           ThreadId.make("thread-archived"),
+          { includeArchived: true },
         );
         assert.equal(archivedDetail._tag, "Some");
         if (archivedDetail._tag === "Some") {
@@ -694,7 +697,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         }
 
         assert.equal(
-          (yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-deleted")))._tag,
+          (yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-deleted"), {
+            includeArchived: true,
+          }))._tag,
           "None",
         );
         assert.equal(
@@ -1529,7 +1534,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       `;
 
       const snapshot = yield* snapshotQuery.getSnapshot();
-      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"));
+      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"), {
+        includeArchived: true,
+      });
 
       assert.equal(threadDetail._tag, "Some");
       if (threadDetail._tag === "Some") {
@@ -1695,7 +1702,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           )
       `;
 
-      const threadShell = yield* snapshotQuery.getThreadShellById(ThreadId.make("thread-1"));
+      const threadShell = yield* snapshotQuery.getThreadShellById(ThreadId.make("thread-1"), {
+        includeArchived: false,
+      });
       assert.equal(threadShell._tag, "Some");
       if (threadShell._tag === "Some") {
         assert.equal(threadShell.value.latestTurn?.turnId, asTurnId("turn-running"));
@@ -1703,7 +1712,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         assert.equal(threadShell.value.latestTurn?.startedAt, "2026-04-02T00:00:30.000Z");
       }
 
-      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"));
+      const threadDetail = yield* snapshotQuery.getThreadDetailById(ThreadId.make("thread-1"), {
+        includeArchived: true,
+      });
       assert.equal(threadDetail._tag, "Some");
       if (threadDetail._tag === "Some") {
         assert.equal(threadDetail.value.latestTurn?.turnId, asTurnId("turn-running"));
@@ -2732,7 +2743,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery windowed thread detail", (it) =
         FROM activity_rows
       `;
 
-      const fullDetail = yield* snapshotQuery.getThreadDetailById(threadW);
+      const fullDetail = yield* snapshotQuery.getThreadDetailById(threadW, {
+        includeArchived: true,
+      });
       assert.equal(fullDetail._tag, "Some");
       if (fullDetail._tag === "Some") {
         assert.equal(fullDetail.value.activities.length, 500);
@@ -2801,7 +2814,9 @@ projectionSnapshotLayer("ProjectionSnapshotQuery windowed thread detail", (it) =
         WHERE thread_id = 'thread-w'
       `;
 
-      const detailWithPinnedRequests = yield* snapshotQuery.getThreadDetailById(threadW);
+      const detailWithPinnedRequests = yield* snapshotQuery.getThreadDetailById(threadW, {
+        includeArchived: true,
+      });
       assert.equal(detailWithPinnedRequests._tag, "Some");
       if (detailWithPinnedRequests._tag === "Some") {
         const ids = new Set(

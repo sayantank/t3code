@@ -6693,7 +6693,12 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       ).pipe(Effect.timeout("2 seconds"));
 
       assert.equal(items[0]?.kind, "snapshot");
-      assert.equal(items[1]?.kind, "thread-removed");
+      assert.deepEqual(items[1], {
+        kind: "thread-removed",
+        sequence: 2,
+        threadId: defaultThreadId,
+        reason: "deleted",
+      });
       assert.deepEqual(items[2], { kind: "synchronized" });
     }).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
   );
@@ -7256,6 +7261,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const [first] = Array.from(items);
       assert.equal(first?.kind, "thread-removed");
       assert.equal(first?.kind === "thread-removed" ? first.threadId : null, goneThreadId);
+      assert.equal(first?.kind === "thread-removed" ? first.reason : null, undefined);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 

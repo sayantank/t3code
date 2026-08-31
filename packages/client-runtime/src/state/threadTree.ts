@@ -182,7 +182,7 @@ export function threadFamilyIndexEqual(a: ThreadFamilyIndex, b: ThreadFamilyInde
   return true;
 }
 
-export function resolveThreadFamilyRoot(index: ThreadFamilyIndex, threadId: ThreadId): ThreadId {
+function resolveThreadFamilyRoot(index: ThreadFamilyIndex, threadId: ThreadId): ThreadId {
   const visited = new Set<ThreadId>();
   let currentId = threadId;
   while (!visited.has(currentId)) {

@@ -1117,7 +1117,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.checkpoint.revert": {
-      yield* requireThread({
+      yield* requireThreadNotArchived({
         readModel,
         command,
         threadId: command.threadId,

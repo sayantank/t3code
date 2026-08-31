@@ -279,7 +279,7 @@ const startThread = Effect.fn("OrchestrationToolkit.startThread")(function* (
   );
 
   const createdThread = yield* snapshotQuery
-    .getThreadShellById(ids.thread)
+    .getThreadShellById(ids.thread, { includeArchived: false })
     .pipe(
       Effect.mapError((error) =>
         fail(

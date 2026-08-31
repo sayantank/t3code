@@ -957,7 +957,7 @@ const make = Effect.gen(function* () {
 
   const resolveThreadShell = Effect.fn("resolveThreadShell")(function* (threadId: ThreadId) {
     return yield* projectionSnapshotQuery
-      .getThreadShellById(threadId)
+      .getThreadShellById(threadId, { includeArchived: false })
       .pipe(Effect.map(Option.getOrUndefined));
   });
 

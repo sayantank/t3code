@@ -157,21 +157,19 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<Option.Option<ProjectionFullThreadDiffContext>, ProjectionRepositoryError>;
 
   /**
-   * Read a single thread shell row by id. Archived threads are excluded unless
-   * explicitly requested.
+   * Read a single thread shell row by id with an explicit archived lifecycle scope.
    */
   readonly getThreadShellById: (
     threadId: ThreadId,
-    options?: { readonly includeArchived?: boolean },
+    options: { readonly includeArchived: boolean },
   ) => Effect.Effect<Option.Option<OrchestrationThreadShell>, ProjectionRepositoryError>;
 
   /**
-   * Read a single non-deleted thread detail by id. Archived threads are
-   * included unless explicitly excluded.
+   * Read a single non-deleted thread detail by id with an explicit archived lifecycle scope.
    */
   readonly getThreadDetailById: (
     threadId: ThreadId,
-    options?: { readonly includeArchived?: boolean },
+    options: { readonly includeArchived: boolean },
   ) => Effect.Effect<Option.Option<OrchestrationThread>, ProjectionRepositoryError>;
 
   /**

@@ -59,7 +59,6 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "rightPanel.toggle",
   "rightPanel.toggleMaximized",
   "diff.toggle",
-  "threads.toggle",
   "preview.toggle",
   "preview.refresh",
   "preview.focusUrl",

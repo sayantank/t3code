@@ -1,5 +1,32 @@
 import * as Arr from "effect/Array";
-import type { OrchestrationShellSnapshot, OrchestrationShellStreamEvent } from "@t3tools/contracts";
+import type {
+  OrchestrationShellSnapshot,
+  OrchestrationShellStreamEvent,
+  ThreadId,
+} from "@t3tools/contracts";
+
+function referencesThread(
+  threads: OrchestrationShellSnapshot["threads"],
+  tombstones: NonNullable<OrchestrationShellSnapshot["referencedTombstones"]>,
+  threadId: ThreadId,
+): boolean {
+  const nodesById = new Map(
+    [...tombstones, ...threads].map((thread) => [thread.id, thread] as const),
+  );
+
+  for (const thread of threads) {
+    const visited = new Set([thread.id]);
+    let sourceThreadId = thread.sourceThreadId;
+    while (sourceThreadId !== null && sourceThreadId !== undefined) {
+      if (sourceThreadId === threadId) return true;
+      if (visited.has(sourceThreadId)) break;
+      visited.add(sourceThreadId);
+      sourceThreadId = nodesById.get(sourceThreadId)?.sourceThreadId;
+    }
+  }
+
+  return false;
+}
 
 /**
  * Reduce a single shell stream event into an existing snapshot, returning a new
@@ -48,24 +75,29 @@ export function applyShellStreamEvent(
     case "thread-removed": {
       const removed = snapshot.threads.find((thread) => thread.id === event.threadId);
       const threads = Arr.filter(snapshot.threads, (thread) => thread.id !== event.threadId);
-      const isReferenced = threads.some((thread) => thread.sourceThreadId === event.threadId);
+      const existingTombstones = snapshot.referencedTombstones ?? [];
+      const existingTombstone = existingTombstones.find(
+        (tombstone) => tombstone.id === event.threadId,
+      );
+      const source = removed ?? existingTombstone;
+      const isReferenced = referencesThread(threads, existingTombstones, event.threadId);
+      const removedAt = removed?.updatedAt ?? snapshot.updatedAt;
       const retained =
-        removed === undefined || !isReferenced
+        source === undefined || !isReferenced
           ? []
           : [
               {
-                id: removed.id,
-                projectId: removed.projectId,
-                sourceThreadId: removed.sourceThreadId ?? null,
-                title: removed.title,
-                createdAt: removed.createdAt,
-                archivedAt: null,
-                deletedAt: null,
+                id: source.id,
+                projectId: source.projectId,
+                sourceThreadId: source.sourceThreadId ?? null,
+                title: source.title,
+                createdAt: source.createdAt,
+                archivedAt: event.reason === "archived" ? removedAt : null,
+                deletedAt: event.reason === "deleted" ? removedAt : null,
               },
             ];
       const referencedTombstones = [
-        ...(snapshot.referencedTombstones?.filter((tombstone) => tombstone.id !== event.threadId) ??
-          []),
+        ...existingTombstones.filter((tombstone) => tombstone.id !== event.threadId),
         ...retained,
       ];
       return {

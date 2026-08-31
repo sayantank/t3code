@@ -60,7 +60,7 @@ const makeProviderSessionReaper = (options?: ProviderSessionReaperLiveOptions) =
         }
 
         const thread = yield* projectionSnapshotQuery
-          .getThreadShellById(binding.threadId)
+          .getThreadShellById(binding.threadId, { includeArchived: false })
           .pipe(Effect.map(Option.getOrUndefined));
         if (thread?.session?.activeTurnId != null) {
           yield* Effect.logDebug("provider.session.reaper.skipped-active-turn", {

@@ -6,7 +6,6 @@ import {
   EMPTY_THREAD_FAMILY_INDEX,
   isThreadInFamily,
   listThreadFamily,
-  resolveThreadFamilyRoot,
   threadFamilyIndexEqual,
   type ThreadFamilyMember,
 } from "./threadTree.ts";
@@ -71,7 +70,7 @@ describe("buildThreadFamilyIndex", () => {
     const index = buildThreadFamilyIndex([thread("child", "missing")]);
 
     expect(index.missingParentById.get(childId)).toBe(missingId);
-    expect(resolveThreadFamilyRoot(index, childId)).toBe(childId);
+    expect(listThreadFamily(index, childId)).toEqual([{ threadId: childId, depth: 0 }]);
     expect(isThreadInFamily(index, childId)).toBe(true);
   });
 
@@ -84,7 +83,6 @@ describe("buildThreadFamilyIndex", () => {
       [thread("middle", "root")],
     );
 
-    expect(resolveThreadFamilyRoot(index, leafId)).toBe(rootId);
     expect(listThreadFamily(index, leafId)).toEqual([
       { threadId: rootId, depth: 0 },
       { threadId: middleId, depth: 1 },
@@ -107,7 +105,10 @@ describe("buildThreadFamilyIndex", () => {
 
     expect(index.parentById.get(childId)).toBe(connectorId);
     expect(index.missingParentById.get(connectorId)).toBe(missingId);
-    expect(resolveThreadFamilyRoot(index, childId)).toBe(connectorId);
+    expect(listThreadFamily(index, childId)).toEqual([
+      { threadId: connectorId, depth: 0 },
+      { threadId: childId, depth: 1 },
+    ]);
   });
 
   it("treats a connector duplicate as live", () => {
@@ -129,15 +130,15 @@ describe("buildThreadFamilyIndex", () => {
     expect(cycle.parentById.size).toBe(0);
     expect(cycle.childrenById.size).toBe(0);
     expect(cycle.missingParentById.size).toBe(0);
-    expect(resolveThreadFamilyRoot(cycle, a)).toBe(a);
-    expect(resolveThreadFamilyRoot(cycle, b)).toBe(b);
+    expect(listThreadFamily(cycle, a)).toEqual([{ threadId: a, depth: 0 }]);
+    expect(listThreadFamily(cycle, b)).toEqual([{ threadId: b, depth: 0 }]);
 
     const self = buildThreadFamilyIndex([thread("self", "self")]);
     const selfId = ThreadId.make("self");
     expect(self.parentById.size).toBe(0);
     expect(self.childrenById.size).toBe(0);
     expect(self.missingParentById.size).toBe(0);
-    expect(resolveThreadFamilyRoot(self, selfId)).toBe(selfId);
+    expect(listThreadFamily(self, selfId)).toEqual([{ threadId: selfId, depth: 0 }]);
 
     const malformedCycle = {
       parentById: new Map([
@@ -148,7 +149,7 @@ describe("buildThreadFamilyIndex", () => {
       missingParentById: new Map(),
       connectorIds: new Set<ThreadId>(),
     };
-    expect(resolveThreadFamilyRoot(malformedCycle, a)).toBe(a);
+    expect(listThreadFamily(malformedCycle, a)).toEqual([{ threadId: a, depth: 0 }]);
   });
 });
 

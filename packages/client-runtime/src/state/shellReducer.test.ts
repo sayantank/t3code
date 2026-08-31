@@ -233,6 +233,116 @@ describe("applyShellStreamEvent", () => {
       ]);
     });
 
+    it("retains a parent reached transitively through a tombstone", () => {
+      const root = { ...stubThread, id: ThreadId.make("thread-a"), title: "Root" };
+      const removedParent = {
+        ...stubThread,
+        id: ThreadId.make("thread-b"),
+        sourceThreadId: root.id,
+        title: "Removed Parent",
+      };
+      const connector = {
+        id: ThreadId.make("thread-c"),
+        projectId: stubThread.projectId,
+        sourceThreadId: removedParent.id,
+        title: "Connector",
+        createdAt: stubThread.createdAt,
+        archivedAt: stubThread.updatedAt,
+        deletedAt: null,
+      };
+      const leaf = {
+        ...stubThread,
+        id: ThreadId.make("thread-d"),
+        sourceThreadId: connector.id,
+        title: "Leaf",
+      };
+      const snapshot: OrchestrationShellSnapshot = {
+        ...baseSnapshot,
+        threads: [root, removedParent, leaf],
+        referencedTombstones: [connector],
+      };
+
+      const next = applyShellStreamEvent(snapshot, {
+        kind: "thread-removed",
+        sequence: 6,
+        threadId: removedParent.id,
+        reason: "archived",
+      });
+
+      expect(next.threads).toEqual([root, leaf]);
+      expect(next.referencedTombstones?.map((tombstone) => tombstone.id)).toEqual([
+        connector.id,
+        removedParent.id,
+      ]);
+      expect(next.referencedTombstones?.[1]).toEqual({
+        id: removedParent.id,
+        projectId: removedParent.projectId,
+        sourceThreadId: root.id,
+        title: removedParent.title,
+        createdAt: removedParent.createdAt,
+        archivedAt: removedParent.updatedAt,
+        deletedAt: null,
+      });
+    });
+
+    it("updates an archived tombstone when the thread is later deleted", () => {
+      const parentId = ThreadId.make("thread-parent");
+      const archivedAt = "2026-03-01T00:00:00.000Z";
+      const deletedAt = "2026-04-01T00:00:00.000Z";
+      const child = { ...stubThread, sourceThreadId: parentId };
+      const snapshot: OrchestrationShellSnapshot = {
+        ...baseSnapshot,
+        updatedAt: deletedAt,
+        threads: [child],
+        referencedTombstones: [
+          {
+            id: parentId,
+            projectId: stubThread.projectId,
+            sourceThreadId: null,
+            title: "Archived Parent",
+            createdAt: stubThread.createdAt,
+            archivedAt,
+            deletedAt: null,
+          },
+        ],
+      };
+
+      const next = applyShellStreamEvent(snapshot, {
+        kind: "thread-removed",
+        sequence: 6,
+        threadId: parentId,
+        reason: "deleted",
+      });
+
+      expect(next.referencedTombstones).toEqual([
+        {
+          id: parentId,
+          projectId: stubThread.projectId,
+          sourceThreadId: null,
+          title: "Archived Parent",
+          createdAt: stubThread.createdAt,
+          archivedAt: null,
+          deletedAt,
+        },
+      ]);
+    });
+
+    it("stamps a reasoned removal from the removed shell", () => {
+      const child = { ...stubThread, id: ThreadId.make("thread-2"), sourceThreadId: stubThread.id };
+      const next = applyShellStreamEvent(
+        { ...baseSnapshot, threads: [stubThread, child] },
+        {
+          kind: "thread-removed",
+          sequence: 6,
+          threadId: stubThread.id,
+          reason: "archived",
+        },
+      );
+
+      expect(next.referencedTombstones?.[0]?.archivedAt).toBe(stubThread.updatedAt);
+      expect(next.referencedTombstones?.[0]?.deletedAt).toBeNull();
+    });
+
     it("does not retain an unreferenced thread", () => {
       const next = applyShellStreamEvent(
         { ...baseSnapshot, threads: [stubThread] },

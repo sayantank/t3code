@@ -27,6 +27,16 @@ describe("ExecutionEnvironmentDescriptor", () => {
     ).toBe(true);
   });
 
+  it("keeps archived thread detail capability version-safe", () => {
+    expect(decodeDescriptor(descriptor).capabilities.archivedThreadDetail).toBeUndefined();
+    expect(
+      decodeDescriptor({
+        ...descriptor,
+        capabilities: { ...descriptor.capabilities, archivedThreadDetail: true },
+      }).capabilities.archivedThreadDetail,
+    ).toBe(true);
+  });
+
   it("treats a missing attachment upload capability as unsupported", () => {
     expect(decodeDescriptor(descriptor).capabilities.attachmentUploads).toBeUndefined();
   });

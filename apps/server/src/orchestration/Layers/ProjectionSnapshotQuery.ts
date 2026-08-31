@@ -11,6 +11,7 @@ import {
   OrchestrationShellSnapshot,
   OrchestrationThread,
   OrchestrationThreadDetailSnapshot,
+  OrchestrationThreadTombstone,
   ProjectScript,
   TurnId,
   type OrchestrationCheckpointSummary,
@@ -22,7 +23,6 @@ import {
   type OrchestrationSession,
   type OrchestrationThreadActivity,
   type OrchestrationThreadShell,
-  type OrchestrationThreadTombstone,
   ModelSelection,
   ProjectId,
   ThreadLinkedPullRequest,
@@ -494,93 +494,91 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
-  const listThreadRowsByIds = SqlSchema.findAll({
+  const listReferencedTombstoneRows = SqlSchema.findAll({
     Request: ThreadIdsLookupInput,
-    Result: ProjectionThreadDbRowSchema,
+    Result: OrchestrationThreadTombstone,
     execute: ({ threadIds }) =>
       sql`
-        SELECT
-          thread_id AS "threadId",
+        WITH RECURSIVE referenced_threads (
+          thread_id,
+          project_id,
+          source_thread_id,
+          title,
+          created_at,
+          archived_at,
+          deleted_at,
+          visited,
+          depth
+        ) AS (
+          SELECT
+            thread_id,
+            project_id,
+            source_thread_id,
+            title,
+            created_at,
+            archived_at,
+            deleted_at,
+            json_array(thread_id),
+            1
+          FROM projection_threads
+          WHERE thread_id IN ${sql.in(threadIds)}
+            AND (archived_at IS NOT NULL OR deleted_at IS NOT NULL)
+
+          UNION ALL
+
+          SELECT
+            parent.thread_id,
+            parent.project_id,
+            parent.source_thread_id,
+            parent.title,
+            parent.created_at,
+            parent.archived_at,
+            parent.deleted_at,
+            json_insert(child.visited, '$[#]', parent.thread_id),
+            child.depth + 1
+          FROM projection_threads AS parent
+          INNER JOIN referenced_threads AS child
+            ON parent.thread_id = child.source_thread_id
+          WHERE (parent.archived_at IS NOT NULL OR parent.deleted_at IS NOT NULL)
+            AND child.depth < 1000
+            AND NOT EXISTS (
+              SELECT 1
+              FROM json_each(child.visited)
+              WHERE value = parent.thread_id
+            )
+        )
+        SELECT DISTINCT
+          thread_id AS id,
           project_id AS "projectId",
           source_thread_id AS "sourceThreadId",
           title,
-          model_selection_json AS "modelSelection",
-          runtime_mode AS "runtimeMode",
-          interaction_mode AS "interactionMode",
-          branch,
-          worktree_path AS "worktreePath",
-          linked_pull_request_json AS "linkedPullRequest",
-          latest_turn_id AS "latestTurnId",
           created_at AS "createdAt",
-          updated_at AS "updatedAt",
-          archived_at AS "archivedAt",
-          settled_override AS "settledOverride",
-          settled_at AS "settledAt",
-          unsettled_at AS "unsettledAt",
-          snoozed_until AS "snoozedUntil",
-          snoozed_at AS "snoozedAt",
-          pinned_at AS "pinnedAt",
-          pin_order_key AS "pinOrderKey",
-          title_regeneration_request_id AS "titleRegenerationRequestId",
-          title_regeneration_started_at AS "titleRegenerationStartedAt",
-          latest_user_message_at AS "latestUserMessageAt",
-          pending_approval_count AS "pendingApprovalCount",
-          pending_user_input_count AS "pendingUserInputCount",
-          has_actionable_proposed_plan AS "hasActionableProposedPlan",
+          CASE WHEN deleted_at IS NULL THEN archived_at ELSE NULL END AS "archivedAt",
           deleted_at AS "deletedAt"
-        FROM projection_threads
-        WHERE thread_id IN ${sql.in(threadIds)}
+        FROM referenced_threads
         ORDER BY created_at ASC, thread_id ASC
       `,
   });
 
   const listReferencedTombstones = Effect.fn("ProjectionSnapshotQuery.listReferencedTombstones")(
     function* (activeRows: ReadonlyArray<Schema.Schema.Type<typeof ProjectionThreadDbRowSchema>>) {
-      const visited = new Set(activeRows.map((row) => row.threadId));
-      let unresolved = new Set<ThreadId>();
+      const activeIds = new Set(activeRows.map((row) => row.threadId));
+      const unresolved = new Set<ThreadId>();
       for (const row of activeRows) {
-        if (row.sourceThreadId != null && !visited.has(row.sourceThreadId)) {
+        if (row.sourceThreadId != null && !activeIds.has(row.sourceThreadId)) {
           unresolved.add(row.sourceThreadId);
         }
       }
-      const tombstones: OrchestrationThreadTombstone[] = [];
+      if (unresolved.size === 0) return [];
 
-      while (unresolved.size > 0) {
-        const threadIds = [...unresolved];
-        for (const threadId of threadIds) {
-          visited.add(threadId);
-        }
-
-        const rows = yield* listThreadRowsByIds({ threadIds }).pipe(
-          Effect.mapError(
-            toPersistenceSqlOrDecodeError(
-              "ProjectionSnapshotQuery.getShellSnapshot:listReferencedThreads:query",
-              "ProjectionSnapshotQuery.getShellSnapshot:listReferencedThreads:decodeRows",
-            ),
+      return yield* listReferencedTombstoneRows({ threadIds: [...unresolved] }).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "ProjectionSnapshotQuery.getShellSnapshot:listReferencedThreads:query",
+            "ProjectionSnapshotQuery.getShellSnapshot:listReferencedThreads:decodeRows",
           ),
-        );
-        unresolved = new Set<ThreadId>();
-
-        for (const row of rows) {
-          if (row.deletedAt === null && row.archivedAt === null) {
-            continue;
-          }
-          tombstones.push({
-            id: row.threadId,
-            projectId: row.projectId,
-            sourceThreadId: row.sourceThreadId ?? null,
-            title: row.title,
-            createdAt: row.createdAt,
-            archivedAt: row.deletedAt === null ? row.archivedAt : null,
-            deletedAt: row.deletedAt,
-          });
-          if (row.sourceThreadId != null && !visited.has(row.sourceThreadId)) {
-            unresolved.add(row.sourceThreadId);
-          }
-        }
-      }
-
-      return tombstones;
+        ),
+      );
     },
   );
 
@@ -2619,7 +2617,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       const [threadRow, latestTurnRow, sessionRow] = yield* Effect.all([
-        (options?.includeArchived === true ? getThreadRowById : getActiveThreadRowById)({
+        (options.includeArchived ? getThreadRowById : getActiveThreadRowById)({
           threadId,
         }).pipe(
           Effect.mapError(
@@ -2701,7 +2699,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
   const getThreadDetailByIdBounded = (
     threadId: ThreadId,
     bounds: ThreadDetailBounds | undefined,
-    options?: { readonly includeArchived?: boolean },
+    options: { readonly includeArchived: boolean },
   ) =>
     Effect.gen(function* () {
       const [
@@ -2714,7 +2712,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         latestTurnRow,
         sessionRow,
       ] = yield* Effect.all([
-        (options?.includeArchived === false ? getActiveThreadRowById : getThreadRowById)({
+        (options.includeArchived ? getThreadRowById : getActiveThreadRowById)({
           threadId,
         }).pipe(
           Effect.mapError(
@@ -2908,7 +2906,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           if (window?.turnLimit === undefined) {
-            const thread = yield* getThreadDetailById(threadId);
+            const thread = yield* getThreadDetailById(threadId, { includeArchived: true });
             if (Option.isNone(thread)) {
               return Option.none<OrchestrationThreadDetailSnapshot>();
             }
@@ -2961,7 +2959,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               ? { minAnchorAt: "", minTurnKey: "", beforeAnchorAt: "", beforeTurnKey: "" }
               : undefined;
 
-          const thread = yield* getThreadDetailByIdBounded(threadId, emptyBounds ?? bounds);
+          const thread = yield* getThreadDetailByIdBounded(threadId, emptyBounds ?? bounds, {
+            includeArchived: true,
+          });
           if (Option.isNone(thread)) {
             return Option.none<OrchestrationThreadDetailSnapshot>();
           }

@@ -69,6 +69,14 @@ const makeTurnStartCommand = () => ({
   createdAt: NOW,
 });
 
+const makeCheckpointRevertCommand = () => ({
+  type: "thread.checkpoint.revert" as const,
+  commandId: CommandId.make("cmd-checkpoint-revert"),
+  threadId: THREAD_ID,
+  turnCount: 0,
+  createdAt: NOW,
+});
+
 it.layer(NodeServices.layer)("archived thread decider", (it) => {
   it.effect("rejects turn start on an archived thread with a typed invariant error", () =>
     Effect.gen(function* () {
@@ -103,6 +111,34 @@ it.layer(NodeServices.layer)("archived thread decider", (it) => {
         "thread.message-sent",
         "thread.turn-start-requested",
       ]);
+    }),
+  );
+
+  it.effect("rejects checkpoint revert on an archived thread", () =>
+    Effect.gen(function* () {
+      const error = yield* decideOrchestrationCommand({
+        command: makeCheckpointRevertCommand(),
+        readModel: makeReadModel(NOW),
+      }).pipe(Effect.flip);
+
+      expect(error._tag).toBe("OrchestrationCommandInvariantError");
+      if (error._tag !== "OrchestrationCommandInvariantError") return;
+      expect(error.commandType).toBe("thread.checkpoint.revert");
+      expect(error.detail).toBe(
+        "Thread 'thread-1' is already archived and cannot handle command 'thread.checkpoint.revert'.",
+      );
+    }),
+  );
+
+  it.effect("accepts checkpoint revert on an unarchived thread", () =>
+    Effect.gen(function* () {
+      const result = yield* decideOrchestrationCommand({
+        command: makeCheckpointRevertCommand(),
+        readModel: makeReadModel(null),
+      });
+      const events = Array.isArray(result) ? result : [result];
+
+      expect(events.map((event) => event.type)).toEqual(["thread.checkpoint-revert-requested"]);
     }),
   );
 
