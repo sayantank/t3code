@@ -1,14 +1,8 @@
-import type { OrchestrationThreadShell } from "@t3tools/contracts";
+import type { OrchestrationThreadShell, OrchestrationThreadTombstone } from "@t3tools/contracts";
 import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  mergeFamilyShells,
-  resolveFamilyStubKind,
-  resolveThreadFamilyRowStatus,
-  summarizeThreadFamily,
-  type ThreadFamilyRowStatus,
-} from "./ThreadsPanel.logic";
+import { familyFooterText, mergeFamilyShells, resolveFamilyRowSource } from "./ThreadsPanel.logic";
 
 const NOW = "2026-04-10T00:00:00.000Z";
 
@@ -37,108 +31,79 @@ function shell(overrides: Partial<OrchestrationThreadShell> = {}): Orchestration
   } as OrchestrationThreadShell;
 }
 
-const options = { now: NOW, autoSettleAfterDays: null };
+function tombstone(
+  overrides: Partial<OrchestrationThreadTombstone> = {},
+): OrchestrationThreadTombstone {
+  return {
+    id: ThreadId.make("thread-1"),
+    projectId: ProjectId.make("project-1"),
+    sourceThreadId: null,
+    title: "Gone thread",
+    createdAt: "2026-04-09T00:00:00.000Z",
+    archivedAt: null,
+    deletedAt: null,
+    ...overrides,
+  } as OrchestrationThreadTombstone;
+}
 
-describe("resolveThreadFamilyRowStatus", () => {
-  it("puts a pending approval ahead of a running session", () => {
-    expect(
-      resolveThreadFamilyRowStatus(
-        shell({ hasPendingApprovals: true, session: { status: "running" } as never }),
-        options,
-      ),
-    ).toBe("approval");
+describe("resolveFamilyRowSource", () => {
+  it("renders the shell when nothing removed the thread", () => {
+    const live = shell();
+    expect(resolveFamilyRowSource(live, undefined)).toEqual({ kind: "thread", shell: live });
   });
 
-  it("reports pending user input", () => {
-    expect(resolveThreadFamilyRowStatus(shell({ hasPendingUserInput: true }), options)).toBe(
-      "input",
-    );
-  });
-
-  it("reports a live session and lingering background work as working", () => {
-    expect(
-      resolveThreadFamilyRowStatus(shell({ session: { status: "running" } as never }), options),
-    ).toBe("working");
-    expect(resolveThreadFamilyRowStatus(shell({ backgroundLiveness: "monitoring" }), options)).toBe(
-      "working",
-    );
-  });
-
-  it("reports a failed session", () => {
-    expect(
-      resolveThreadFamilyRowStatus(shell({ session: { status: "error" } as never }), options),
-    ).toBe("failed");
-  });
-
-  it("reports an archived thread as inert, whatever it was doing", () => {
-    expect(
-      resolveThreadFamilyRowStatus(
-        shell({ archivedAt: "2026-04-09T18:00:00.000Z", hasPendingApprovals: true }),
-        options,
-      ),
-    ).toBe("archived");
-  });
-
-  it("splits a resting thread into settled and idle", () => {
-    expect(
-      resolveThreadFamilyRowStatus(
-        shell({ settledOverride: "settled", settledAt: "2026-04-09T12:00:00.000Z" }),
-        options,
-      ),
-    ).toBe("settled");
-    expect(resolveThreadFamilyRowStatus(shell(), options)).toBe("idle");
-  });
-});
-
-describe("summarizeThreadFamily", () => {
-  it("counts everything that needs an answer as attention, and archived on its own", () => {
-    const statuses: ReadonlyArray<ThreadFamilyRowStatus> = [
-      "working",
-      "working",
-      "approval",
-      "input",
-      "failed",
-      "settled",
-      "idle",
-      "archived",
-    ];
-    expect(summarizeThreadFamily(statuses)).toEqual({
-      working: 2,
-      attention: 3,
-      settled: 1,
-      archived: 1,
+  it("takes the stub label from the stamp the server set", () => {
+    expect(resolveFamilyRowSource(undefined, tombstone({ archivedAt: NOW }))).toMatchObject({
+      kind: "stub",
+      stubKind: "archived",
+    });
+    expect(resolveFamilyRowSource(undefined, tombstone({ deletedAt: NOW }))).toMatchObject({
+      kind: "stub",
+      stubKind: "deleted",
     });
   });
 
-  it("counts nothing for an empty family", () => {
-    expect(summarizeThreadFamily([])).toEqual({
-      working: 0,
-      attention: 0,
-      settled: 0,
-      archived: 0,
+  it("says both instead of guessing when the stub carries no reason", () => {
+    expect(resolveFamilyRowSource(undefined, tombstone())).toMatchObject({ stubKind: "unknown" });
+  });
+
+  it("puts a stamped delete ahead of a stale archived shell", () => {
+    const stale = shell({ archivedAt: "2026-04-09T18:00:00.000Z" });
+    expect(resolveFamilyRowSource(stale, tombstone({ deletedAt: NOW }))).toMatchObject({
+      kind: "stub",
+      stubKind: "deleted",
     });
+  });
+
+  it("renders nothing for an entry that has not loaded", () => {
+    expect(resolveFamilyRowSource(undefined, undefined)).toBe(null);
   });
 });
 
-describe("resolveFamilyStubKind", () => {
-  const settled = { isLoading: false, hasError: false };
-
-  it("takes the reason from the stamp the server set", () => {
-    expect(resolveFamilyStubKind({ archivedAt: NOW, deletedAt: null }, settled)).toBe("archived");
-    expect(resolveFamilyStubKind({ archivedAt: null, deletedAt: NOW }, settled)).toBe("deleted");
+describe("familyFooterText", () => {
+  it("counts monitoring as working and everything the user must answer as attention", () => {
+    expect(
+      familyFooterText(["working", "monitoring", "approval", "input", "failed", "ready"], 0),
+    ).toBe("2 working · 3 need attention");
   });
 
-  it("reads an unstamped stub as deleted once the archive fetch has settled", () => {
-    expect(resolveFamilyStubKind({ archivedAt: null, deletedAt: null }, settled)).toBe("deleted");
+  it("omits the parts that are zero", () => {
+    expect(familyFooterText(["working", "ready"], 0)).toBe("1 working");
+    expect(familyFooterText(["approval"], 0)).toBe("1 need attention");
   });
 
-  it("says so instead of guessing while the archive fetch is unavailable", () => {
-    expect(
-      resolveFamilyStubKind({ archivedAt: null, deletedAt: null }, { ...settled, isLoading: true }),
-    ).toBe("unavailable");
-    expect(
-      resolveFamilyStubKind({ archivedAt: null, deletedAt: null }, { ...settled, hasError: true }),
-    ).toBe("unavailable");
+  it("adds archived threads after the live counts", () => {
+    expect(familyFooterText(["working"], 2)).toBe("1 working · 2 archived");
+  });
+
+  it("falls back to all idle when the live threads have nothing to report", () => {
+    expect(familyFooterText(["ready", "ready"], 0)).toBe("All idle");
+    expect(familyFooterText(["ready"], 1)).toBe("All idle · 1 archived");
+    expect(familyFooterText([], 0)).toBe("All idle");
+  });
+
+  it("does not claim idle when the family is archived through and through", () => {
+    expect(familyFooterText([], 3)).toBe("3 archived");
   });
 });
 

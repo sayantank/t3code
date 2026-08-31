@@ -560,20 +560,12 @@ export const SIDEBAR_CHILD_ROLLUP_DOT_CLASS: Record<SidebarChildRollupStatus, st
   working: "bg-sky-600 dark:bg-sky-400",
 };
 
-/** The one status a parent row shows for all its children. Monitoring folds
+/** What one child thread contributes to its parent's dot. Monitoring folds
     into working (same hue, and the rollup has no room for the distinction);
-    a family where nothing is live reports null and shows no dot. */
-export function mostUrgentChildStatus(
-  statuses: ReadonlyArray<SidebarThreadStatus>,
-): SidebarChildRollupStatus | null {
-  let bestRank = SIDEBAR_CHILD_ROLLUP_ORDER.length;
-  for (const status of statuses) {
-    const candidate = status === "monitoring" ? "working" : status === "ready" ? null : status;
-    if (candidate === null) continue;
-    const rank = SIDEBAR_CHILD_ROLLUP_ORDER.indexOf(candidate);
-    if (rank < bestRank) bestRank = rank;
-  }
-  return SIDEBAR_CHILD_ROLLUP_ORDER[bestRank] ?? null;
+    a resting thread contributes nothing. */
+function childRollupStatus(status: SidebarThreadStatus): SidebarChildRollupStatus | null {
+  if (status === "monitoring") return "working";
+  return status === "ready" ? null : status;
 }
 
 /** Folds two already-resolved rollups into the more urgent of the two, so a
@@ -650,7 +642,7 @@ export function buildSidebarChildRollups(
         childCount += 1;
         const status = statusOf(childId);
         if (status !== null) {
-          urgentStatus = moreUrgentRollupStatus(urgentStatus, mostUrgentChildStatus([status]));
+          urgentStatus = moreUrgentRollupStatus(urgentStatus, childRollupStatus(status));
         }
       }
       if (childCount > 0) rollups.set(frame.threadId, { childCount, urgentStatus });

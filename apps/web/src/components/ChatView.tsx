@@ -5313,15 +5313,6 @@ function ChatViewContent(props: ChatViewProps) {
         return;
       }
 
-      if (command === "threads.toggle") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (activeThreadRef) {
-          useRightPanelStore.getState().toggle(activeThreadRef, "threads");
-        }
-        return;
-      }
-
       if (command === "modelPicker.toggle") {
         event.preventDefault();
         event.stopPropagation();
@@ -5375,6 +5366,9 @@ function ChatViewContent(props: ChatViewProps) {
     async (turnCount: number) => {
       const localApi = readLocalApi();
       if (!localApi || !activeThread || isRevertingCheckpoint) return;
+      // The affordance is already hidden on an archived thread, and the
+      // decider rejects the command; this stops the other ways in.
+      if (activeThread.archivedAt !== null) return;
 
       if (activeEnvironmentUnavailable && activeEnvironmentUnavailableLabel) {
         setThreadError(
@@ -6925,9 +6919,15 @@ function ChatViewContent(props: ChatViewProps) {
     ) : null
   ) : null;
 
+  // A read-only thread takes no attachments, so the page-wide drop target
+  // never lights up for one. The composer refuses the files as well.
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
-    setDragActive: setIsWorkspaceFileDragActive,
-    addFiles: (files) => composerRef.current?.addDroppedFiles(files),
+    setDragActive: (active) =>
+      setIsWorkspaceFileDragActive(active && composerReadOnlyReason === null),
+    addFiles: (files) => {
+      if (composerReadOnlyReason !== null) return;
+      composerRef.current?.addDroppedFiles(files);
+    },
   });
   const externalComposerDrawerAttached =
     composerBannerItems.length > 0 || Boolean(threadSyncPhase && !activeEnvironmentUnavailable);
@@ -7040,6 +7040,7 @@ function ChatViewContent(props: ChatViewProps) {
                 onOpenTurnDiff={onOpenTurnDiff}
                 revertTurnCountByUserMessageId={revertTurnCountByUserMessageId}
                 onRevertUserMessage={onRevertUserMessage}
+                canRevert={composerReadOnlyReason === null}
                 isRevertingCheckpoint={isRevertingCheckpoint}
                 onImageExpand={onExpandTimelineImage}
                 markdownCwd={gitCwd ?? undefined}

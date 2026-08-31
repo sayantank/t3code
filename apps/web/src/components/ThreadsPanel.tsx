@@ -4,13 +4,13 @@
  *
  * The family is derived on the client from each thread's parent pointer over
  * the environment's live shells plus its archived ones, so an archived thread
- * still roots (or joins) its family, marked as archived and still openable. A
- * thread the snapshot no longer carries at all keeps its place as a tombstone
- * stub — a deleted thread is a placeholder that cannot open, but the threads
- * it started stay attached below it instead of leading a headless list. One
- * subscription covers the whole family: rows are memoized on their shell,
- * which keeps identity across snapshots, so an unrelated thread's activity
- * never repaints this list.
+ * still roots (or joins) its family, marked as archived and openable wherever
+ * the server can serve archived detail. A thread the snapshot no longer
+ * carries at all keeps its place as a tombstone stub. A deleted thread is a
+ * placeholder that cannot open, but the threads it started stay attached below
+ * it instead of leading a headless list. One subscription covers the whole
+ * family: rows are memoized on their shell, which keeps identity across
+ * snapshots, so an unrelated thread's activity never repaints this list.
  *
  * Rows read like the sidebar's cards and share its status vocabulary
  * (sidebarStatusVisuals) and provider glyph, minus the per-row queries the
@@ -21,6 +21,8 @@ import {
   buildThreadFamilyIndex,
   isThreadInFamily,
   listThreadFamily,
+  threadFamilyIndexEqual,
+  type ThreadFamilyIndex,
 } from "@t3tools/client-runtime/state/thread-tree";
 import type {
   EnvironmentId,
@@ -31,13 +33,12 @@ import type {
 } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { CornerDownRight, ListTree } from "lucide-react";
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 
 import { cn } from "~/lib/utils";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { ProjectFavicon } from "~/components/ProjectFavicon";
 import { useArchivedThreadSnapshots } from "../lib/archivedThreadsState";
-import { useClientSettings } from "../hooks/useSettings";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { formatRelativeTimeLabel } from "../timestampFormat";
@@ -54,16 +55,17 @@ import {
   type ProviderInstanceEntry,
 } from "../providerInstances";
 import { ProviderInstanceIcon } from "./chat/ProviderInstanceIcon";
-import { resolveSidebarThreadStatus, sidebarStatusVisuals } from "./Sidebar.logic";
+import {
+  resolveSidebarThreadStatus,
+  sidebarStatusVisuals,
+  type SidebarThreadStatus,
+} from "./Sidebar.logic";
 import { ThreadWorktreeIndicator } from "./ThreadStatusIndicators";
 import {
+  familyFooterText,
   mergeFamilyShells,
-  resolveFamilyStubKind,
-  resolveThreadFamilyRowStatus,
-  summarizeThreadFamily,
-  type ThreadFamilyRowStatus,
+  resolveFamilyRowSource,
   type ThreadFamilyStubKind,
-  type ThreadFamilySummary,
 } from "./ThreadsPanel.logic";
 
 const NO_ARCHIVED_SHELLS: ReadonlyArray<OrchestrationThreadShell> = [];
@@ -98,16 +100,18 @@ function ThreadFamilyProject({
 /** One thread in the family, shaped like a sidebar card: project on top with
     the status (or when it has nothing to say, the time), title, then branch,
     PR, and the provider glyph. Indentation carries depth. An archived thread is
-    dimmed and says only "Archived": it has no live status, but it still opens.
-    Everything renders from flat props, so a row repaints only when its own
-    thread changes (the provider map is derived once by the panel and keeps its
-    identity until the environment's provider config changes). */
+    dimmed and says only "Archived": it has no live status, and it opens only
+    where the server can serve archived detail. Everything renders from flat
+    props, so a row repaints only when its own thread changes (the provider map
+    is derived once by the panel and keeps its identity until the environment's
+    provider config changes). */
 const ThreadFamilyRow = memo(function ThreadFamilyRow({
   environmentId,
   shell,
   depth,
   timeLabel,
   isCurrent,
+  canOpenArchived,
   providerEntryByInstanceId,
   onSelect,
 }: {
@@ -116,10 +120,12 @@ const ThreadFamilyRow = memo(function ThreadFamilyRow({
   depth: number;
   timeLabel: string;
   isCurrent: boolean;
+  canOpenArchived: boolean;
   providerEntryByInstanceId: ReadonlyMap<string, ProviderInstanceEntry>;
   onSelect: (threadId: ThreadId) => void;
 }) {
   const isArchived = shell.archivedAt !== null;
+  const isInert = isArchived && !canOpenArchived;
   const statusVisuals = isArchived ? null : sidebarStatusVisuals(resolveSidebarThreadStatus(shell));
   const pullRequestNumber = shell.linkedPullRequest?.number ?? null;
   // The running session's instance wins over the thread's selection, same as
@@ -137,19 +143,8 @@ const ThreadFamilyRow = memo(function ThreadFamilyRow({
   const showDetails = shell.branch !== null || pullRequestNumber !== null || providerEntry !== null;
   // Dims the content, never the button, so the hover surface stays full strength.
   const dim = isArchived ? "opacity-60" : null;
-  return (
-    <button
-      type="button"
-      // The current thread stays focusable (disabling it would drop it out of
-      // the tab order) and simply does nothing when activated.
-      onClick={isCurrent ? undefined : () => onSelect(shell.id)}
-      {...(isCurrent ? { "aria-current": true as const } : {})}
-      style={{ paddingLeft: `${0.5 + Math.min(depth, 4) * 0.75}rem` }}
-      className={cn(
-        "flex w-full flex-col rounded-md py-1.5 pr-2 text-left",
-        isCurrent ? "bg-accent/50" : "hover:bg-accent/40",
-      )}
-    >
+  const content = (
+    <>
       <span className={cn("flex h-5 w-full min-w-0 items-center gap-1.5", dim)}>
         {depth > 0 ? (
           <CornerDownRight aria-hidden className="size-3 shrink-0 text-muted-foreground/60" />
@@ -197,6 +192,31 @@ const ThreadFamilyRow = memo(function ThreadFamilyRow({
           ) : null}
         </span>
       ) : null}
+    </>
+  );
+  const style = { paddingLeft: `${0.5 + Math.min(depth, 4) * 0.75}rem` };
+
+  if (isInert) {
+    return (
+      <div style={style} className="flex w-full flex-col rounded-md py-1.5 pr-2 text-left">
+        {content}
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      // The current thread stays focusable (disabling it would drop it out of
+      // the tab order) and simply does nothing when activated.
+      onClick={isCurrent ? undefined : () => onSelect(shell.id)}
+      {...(isCurrent ? { "aria-current": true as const } : {})}
+      style={style}
+      className={cn(
+        "flex w-full flex-col rounded-md py-1.5 pr-2 text-left",
+        isCurrent ? "bg-accent/50" : "hover:bg-accent/40",
+      )}
+    >
+      {content}
     </button>
   );
 });
@@ -204,24 +224,26 @@ const ThreadFamilyRow = memo(function ThreadFamilyRow({
 const STUB_LABEL: Record<ThreadFamilyStubKind, string> = {
   archived: "Archived",
   deleted: "Deleted",
-  unavailable: "Unavailable",
+  unknown: "Archived or deleted",
 };
 
 /** A thread that is gone from the snapshot but still holds the family
     together. One line, because there is no live data to put under the title:
-    the title and what happened to it. An archived stub still has a read path
-    and opens like any other row; a deleted one is an inert placeholder. */
+    the title and what happened to it. An archived stub opens where the server
+    can serve archived detail; anything else is an inert placeholder. */
 const ThreadFamilyStubRow = memo(function ThreadFamilyStubRow({
   threadId,
   title,
   depth,
   kind,
+  canOpenArchived,
   onSelect,
 }: {
   threadId: ThreadId;
   title: string;
   depth: number;
   kind: ThreadFamilyStubKind;
+  canOpenArchived: boolean;
   onSelect: (threadId: ThreadId) => void;
 }) {
   const content = (
@@ -236,7 +258,7 @@ const ThreadFamilyStubRow = memo(function ThreadFamilyStubRow({
   );
   const style = { paddingLeft: `${0.5 + Math.min(depth, 4) * 0.75}rem` };
 
-  if (kind !== "archived") {
+  if (kind !== "archived" || !canOpenArchived) {
     return (
       <div style={style} className="flex w-full rounded-md py-1.5 pr-2">
         {content}
@@ -255,19 +277,6 @@ const ThreadFamilyStubRow = memo(function ThreadFamilyStubRow({
   );
 });
 
-/** Live counts first, then the archived tail; "All idle" stands in when the
-    live threads have nothing to report. */
-function familySummaryText(summary: ThreadFamilySummary, liveCount: number) {
-  const parts = [
-    summary.working > 0 ? `${summary.working} working` : null,
-    summary.attention > 0 ? `${summary.attention} attention` : null,
-    summary.settled > 0 ? `${summary.settled} settled` : null,
-  ].filter((part): part is string => part !== null);
-  if (parts.length === 0 && liveCount > 0) parts.push("All idle");
-  if (summary.archived > 0) parts.push(`${summary.archived} archived`);
-  return parts.length === 0 ? "All idle" : parts.join(" · ");
-}
-
 type ThreadFamilyRow =
   | {
       readonly kind: "thread";
@@ -275,7 +284,7 @@ type ThreadFamilyRow =
       readonly shell: OrchestrationThreadShell;
       readonly depth: number;
       readonly timeLabel: string;
-      readonly status: ThreadFamilyRowStatus;
+      readonly status: SidebarThreadStatus;
     }
   | {
       readonly kind: "stub";
@@ -284,6 +293,24 @@ type ThreadFamilyRow =
       readonly depth: number;
       readonly stubKind: ThreadFamilyStubKind;
     };
+
+interface MergedFamily {
+  readonly familyIndex: ThreadFamilyIndex;
+  readonly threadsById: ReadonlyMap<ThreadId, OrchestrationThreadShell>;
+}
+
+/** Reference equality per entry: shells are immutable, so an unchanged
+    snapshot yields the same objects and the merged map can keep its identity. */
+function sameShellIndex(
+  previous: ReadonlyMap<ThreadId, OrchestrationThreadShell>,
+  next: ReadonlyMap<ThreadId, OrchestrationThreadShell>,
+): boolean {
+  if (previous.size !== next.size) return false;
+  for (const [threadId, shell] of previous) {
+    if (next.get(threadId) !== shell) return false;
+  }
+  return true;
+}
 
 export function ThreadsPanel({
   environmentId,
@@ -296,10 +323,14 @@ export function ThreadsPanel({
   const liveFamilyIndex = useThreadFamilyIndex(environmentId);
   const liveThreadsById = useEnvironmentThreadIndex(environmentId);
   const tombstones = useEnvironmentThreadTombstones(environmentId);
+  // Only the resting rows print a time, and they print it relative, so the
+  // panel re-renders once a minute to keep those labels honest.
   const nowMinute = useNowMinute();
-  const autoSettleAfterDays = useClientSettings((settings) => settings.sidebarAutoSettleAfterDays);
   const serverConfig = useServerConfigs().get(environmentId);
-  const settlementSupported = serverConfig?.environment.capabilities.threadSettlement === true;
+  // Opening an archived thread needs a server that can serve its detail. Older
+  // servers drop archived threads from the snapshot and have no read path, so
+  // their archived rows render the same and simply do not navigate.
+  const canOpenArchived = serverConfig?.environment.capabilities.archivedThreadDetail === true;
   // Instance ids are per-environment routing keys (a default id is just the
   // driver slug), so the lookup stays scoped to this panel's environment.
   // Derived once here rather than per row: rows take the map as a flat prop and
@@ -318,11 +349,7 @@ export function ThreadsPanel({
   // fetched. Nothing waits on the fetch: until it lands the family renders
   // from live shells alone.
   const archiveEnvironmentIds = useMemo(() => [environmentId], [environmentId]);
-  const {
-    snapshots: archivedSnapshots,
-    error: archiveError,
-    isLoading: isLoadingArchive,
-  } = useArchivedThreadSnapshots(archiveEnvironmentIds);
+  const { snapshots: archivedSnapshots } = useArchivedThreadSnapshots(archiveEnvironmentIds);
   const archivedShells =
     archivedSnapshots.find((entry) => entry.environmentId === environmentId)?.snapshot.threads ??
     NO_ARCHIVED_SHELLS;
@@ -331,97 +358,112 @@ export function ThreadsPanel({
   // rebuilding over the archived shells has to bring them along, minus the
   // ones the fetch resolved into full shells (buildThreadFamilyIndex drops a
   // connector whose id is a real member).
-  const { familyIndex, threadsById } = useMemo(() => {
+  //
+  // The live index changes identity on every shell event, so the rebuild is
+  // held to what actually changed: an unchanged family shape reuses the last
+  // index (and, when the shells are the same objects too, the last map), which
+  // keeps the family listing and the row memos from churning on activity in
+  // unrelated threads.
+  const mergedRef = useRef<MergedFamily | null>(null);
+  const { familyIndex, threadsById } = useMemo((): MergedFamily => {
     if (archivedShells.length === 0) {
       return { familyIndex: liveFamilyIndex, threadsById: liveThreadsById };
     }
     const shells = mergeFamilyShells(liveThreadsById, archivedShells);
-    return {
-      familyIndex: buildThreadFamilyIndex(shells, [...tombstones.values()]),
-      threadsById: new Map(shells.map((shell) => [shell.id, shell] as const)),
-    };
+    const nextIndex = buildThreadFamilyIndex(shells, [...tombstones.values()]);
+    const nextThreadsById = new Map(shells.map((shell) => [shell.id, shell] as const));
+    const previous = mergedRef.current;
+    const merged: MergedFamily =
+      previous === null
+        ? { familyIndex: nextIndex, threadsById: nextThreadsById }
+        : {
+            familyIndex: threadFamilyIndexEqual(previous.familyIndex, nextIndex)
+              ? previous.familyIndex
+              : nextIndex,
+            threadsById: sameShellIndex(previous.threadsById, nextThreadsById)
+              ? previous.threadsById
+              : nextThreadsById,
+          };
+    mergedRef.current = merged;
+    return merged;
   }, [archivedShells, liveFamilyIndex, liveThreadsById, tombstones]);
 
   const entries = useMemo(() => listThreadFamily(familyIndex, threadId), [familyIndex, threadId]);
   const inFamily = isThreadInFamily(familyIndex, threadId);
 
-  // Row resolution per family entry: the live shell, else the archived
-  // snapshot's fuller shell (branch and PR included), else the tombstone stub.
-  // An entry with none of the three has not loaded yet and is skipped rather
-  // than rendered blank; the list catches up on the next snapshot.
+  // One row per family entry, rendered from the live shell, the archived
+  // snapshot's fuller shell (branch and PR included), or the tombstone stub,
+  // whichever resolveFamilyRowSource picks. An entry that resolves to nothing
+  // has not loaded yet and is skipped rather than rendered blank; the list
+  // catches up on the next snapshot.
   const rows = useMemo(
     () =>
       entries.flatMap((entry): ReadonlyArray<ThreadFamilyRow> => {
-        const shell = threadsById.get(entry.threadId);
-        if (shell !== undefined) {
+        const source = resolveFamilyRowSource(
+          threadsById.get(entry.threadId),
+          tombstones.get(entry.threadId),
+        );
+        if (source === null) return [];
+        if (source.kind === "stub") {
           return [
             {
-              kind: "thread",
-              threadId: shell.id,
-              shell,
+              kind: "stub",
+              threadId: entry.threadId,
+              tombstone: source.tombstone,
               depth: entry.depth,
-              // Formatted here, not in the row: the minute tick lives on this
-              // subscription, so rows keep taking a plain string prop.
-              timeLabel: formatRelativeTimeLabel(shell.latestUserMessageAt ?? shell.updatedAt),
-              status: resolveThreadFamilyRowStatus(shell, {
-                now: `${nowMinute}:00.000Z`,
-                autoSettleAfterDays: settlementSupported ? autoSettleAfterDays : null,
-              }),
+              stubKind: source.stubKind,
             },
           ];
         }
-        const tombstone = tombstones.get(entry.threadId);
-        if (tombstone === undefined) return [];
+        const shell = source.shell;
         return [
           {
-            kind: "stub",
-            threadId: tombstone.id,
-            tombstone,
+            kind: "thread",
+            threadId: shell.id,
+            shell,
             depth: entry.depth,
-            stubKind: resolveFamilyStubKind(tombstone, {
-              isLoading: isLoadingArchive,
-              hasError: archiveError !== null,
-            }),
+            // Formatted here, not in the row: the minute tick lives on this
+            // subscription, so rows keep taking a plain string prop.
+            timeLabel: formatRelativeTimeLabel(shell.latestUserMessageAt ?? shell.updatedAt),
+            status: resolveSidebarThreadStatus(shell),
           },
         ];
       }),
-    [
-      archiveError,
-      autoSettleAfterDays,
-      entries,
-      isLoadingArchive,
-      nowMinute,
-      settlementSupported,
-      threadsById,
-      tombstones,
-    ],
+    // nowMinute is not read here: it is the minute tick that re-derives the
+    // relative time labels above, which are otherwise a pure function of an
+    // unchanged shell.
+    [entries, nowMinute, threadsById, tombstones],
   );
 
-  // An archived stub is still a thread you can open, so it joins the archived
-  // count. A deleted or unresolved placeholder is counted nowhere.
-  const { summary, threadCount } = useMemo(() => {
-    const statuses = rows.flatMap(
-      (row): ReadonlyArray<ThreadFamilyRowStatus> =>
-        row.kind === "thread"
-          ? [row.status]
-          : row.stubKind === "archived"
-            ? ["archived" as const]
-            : [],
-    );
-    return { summary: summarizeThreadFamily(statuses), threadCount: statuses.length };
+  // An archived stub is still a thread, so it joins the archived count. A
+  // deleted or unattributed placeholder is counted nowhere.
+  const { footerText, threadCount } = useMemo(() => {
+    const liveStatuses: SidebarThreadStatus[] = [];
+    let archivedCount = 0;
+    for (const row of rows) {
+      if (row.kind === "thread") {
+        if (row.shell.archivedAt !== null) archivedCount += 1;
+        else liveStatuses.push(row.status);
+      } else if (row.stubKind === "archived") {
+        archivedCount += 1;
+      }
+    }
+    return {
+      footerText: familyFooterText(liveStatuses, archivedCount),
+      threadCount: liveStatuses.length + archivedCount,
+    };
   }, [rows]);
   const rootThreadId = entries[0]?.threadId;
   const rootParentMissing =
     rootThreadId !== undefined && familyIndex.missingParentById.has(rootThreadId);
   // Only for a parent pointer nothing can resolve: no shell in either
   // snapshot and no tombstone either (a server that predates tombstones, or a
-  // row vacuumed out of history). Anything the tombstones cover renders as its
-  // own row instead, which says the same thing in place.
-  const missingParentNote = !rootParentMissing
-    ? null
-    : isLoadingArchive || archiveError !== null
-      ? "Started by a thread that is archived or deleted."
-      : "Started by a thread that has been deleted.";
+  // row vacuumed out of history). With nothing left that names the reason, the
+  // note says both rather than guessing one. Anything the tombstones cover
+  // renders as its own row instead, which says the same thing in place.
+  const missingParentNote = rootParentMissing
+    ? "Started by a thread that is archived or deleted."
+    : null;
 
   const selectThread = useCallback(
     (target: ThreadId) => {
@@ -468,6 +510,7 @@ export function ThreadsPanel({
                 depth={row.depth}
                 timeLabel={row.timeLabel}
                 isCurrent={row.threadId === threadId}
+                canOpenArchived={canOpenArchived}
                 providerEntryByInstanceId={providerEntryByInstanceId}
                 onSelect={selectThread}
               />
@@ -478,6 +521,7 @@ export function ThreadsPanel({
                 title={row.tombstone.title}
                 depth={row.depth}
                 kind={row.stubKind}
+                canOpenArchived={canOpenArchived}
                 onSelect={selectThread}
               />
             ),
@@ -485,7 +529,7 @@ export function ThreadsPanel({
         </div>
       </ScrollArea>
       <footer className="flex items-center justify-between border-t border-border/60 px-3 py-1.5 font-mono text-[.7rem] text-muted-foreground">
-        <span>{familySummaryText(summary, threadCount - summary.archived)}</span>
+        <span>{footerText}</span>
       </footer>
     </div>
   );

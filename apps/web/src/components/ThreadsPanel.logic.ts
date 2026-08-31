@@ -1,26 +1,15 @@
 /**
- * The Threads footer's one-line read on the family. Rows label themselves from
- * the sidebar's status vocabulary; the footer needs a coarser split, so this
- * reuses that vocabulary and folds in the sidebar's settled partition to tell
- * parked work apart from work that merely has nothing to say.
+ * Pure helpers for the Threads panel: how the family's shells are merged, and
+ * the one line the footer prints. Row labels come from the sidebar's status
+ * vocabulary directly, so nothing here duplicates it.
  */
-import { effectiveSettled } from "@t3tools/client-runtime/state/thread-settled";
 import type {
   OrchestrationThreadShell,
   OrchestrationThreadTombstone,
   ThreadId,
 } from "@t3tools/contracts";
 
-import { resolveSidebarThreadStatus } from "./Sidebar.logic";
-
-export type ThreadFamilyRowStatus =
-  | "working"
-  | "approval"
-  | "input"
-  | "failed"
-  | "settled"
-  | "idle"
-  | "archived";
+import type { SidebarThreadStatus } from "./Sidebar.logic";
 
 /**
  * The shells the panel indexes its family over: every live shell in the
@@ -41,84 +30,64 @@ export function mergeFamilyShells(
 }
 
 /**
- * Same precedence as the sidebar (blockers first, failure over stale
- * liveness), with a resting thread split into settled and idle. An archived
- * thread is inert and says only that. Change requests are deliberately not
- * consulted: the panel does not hold change request snapshots for threads in
- * other projects.
+ * What a tombstone row says. The server stamps the reason it removed the
+ * thread; a stub the client retained on its own (an older server, or removals
+ * the snapshot coalesced) carries neither stamp and says both rather than
+ * guessing, since guessing read a remote archive as a delete.
  */
-export function resolveThreadFamilyRowStatus(
-  shell: OrchestrationThreadShell,
-  options: { readonly now: string; readonly autoSettleAfterDays: number | null },
-): ThreadFamilyRowStatus {
-  if (shell.archivedAt !== null) return "archived";
-  const status = resolveSidebarThreadStatus(shell);
-  switch (status) {
-    case "approval":
-      return "approval";
-    case "input":
-      return "input";
-    case "working":
-    case "monitoring":
-      return "working";
-    case "failed":
-      return "failed";
-    case "ready":
-      return effectiveSettled(shell, {
-        now: options.now,
-        autoSettleAfterDays: options.autoSettleAfterDays,
-      })
-        ? "settled"
-        : "idle";
+export type ThreadFamilyStubKind = "archived" | "deleted" | "unknown";
+
+export type ThreadFamilyRowSource =
+  | { readonly kind: "thread"; readonly shell: OrchestrationThreadShell }
+  | {
+      readonly kind: "stub";
+      readonly tombstone: OrchestrationThreadTombstone;
+      readonly stubKind: ThreadFamilyStubKind;
+    };
+
+/**
+ * Which of the two sources a family entry renders from. A stamped delete wins
+ * over any shell: the archived fetch is a point-in-time snapshot, so a thread
+ * archived and then deleted elsewhere is still in it, and a stale row that
+ * opens is worse than a placeholder. An entry with neither source has not
+ * loaded yet and renders nothing.
+ */
+export function resolveFamilyRowSource(
+  shell: OrchestrationThreadShell | undefined,
+  tombstone: OrchestrationThreadTombstone | undefined,
+): ThreadFamilyRowSource | null {
+  if (tombstone !== undefined && tombstone.deletedAt !== null) {
+    return { kind: "stub", tombstone, stubKind: "deleted" };
   }
+  if (shell !== undefined) return { kind: "thread", shell };
+  if (tombstone === undefined) return null;
+  return {
+    kind: "stub",
+    tombstone,
+    stubKind: tombstone.archivedAt !== null ? "archived" : "unknown",
+  };
 }
 
 /**
- * What a tombstone row says, and whether it opens. "archived" still has a read
- * path, so its row navigates; "deleted" and "unavailable" are placeholders.
+ * The footer's one line. Live work splits two ways only: running, and waiting
+ * on the user (an approval, an answer, or a failure to look at). Resting
+ * threads are counted nowhere, so a quiet family reads "All idle" rather than
+ * a row of zeroes. Archived threads never count as live work.
  */
-export type ThreadFamilyStubKind = "archived" | "deleted" | "unavailable";
-
-/**
- * The server stamps exactly one of the two lifecycle timestamps. A stub the
- * client retained itself (a referenced thread left the live snapshot while
- * connected) stamps neither, so the reason falls back to the archived fetch
- * the panel already runs: the row would have resolved to a full archived shell
- * if the fetch knew it, so a settled fetch means deleted. Until the fetch
- * settles, or if it failed, we cannot tell the two apart and say so.
- */
-export function resolveFamilyStubKind(
-  tombstone: Pick<OrchestrationThreadTombstone, "archivedAt" | "deletedAt">,
-  archive: { readonly isLoading: boolean; readonly hasError: boolean },
-): ThreadFamilyStubKind {
-  if (tombstone.deletedAt !== null) return "deleted";
-  if (tombstone.archivedAt !== null) return "archived";
-  return archive.isLoading || archive.hasError ? "unavailable" : "deleted";
-}
-
-export interface ThreadFamilySummary {
-  readonly working: number;
-  readonly attention: number;
-  readonly settled: number;
-  readonly archived: number;
-}
-
-/**
- * Footer counts. Anything the user has to answer counts as attention;
- * archived threads are counted on their own, never as live work.
- */
-export function summarizeThreadFamily(
-  statuses: ReadonlyArray<ThreadFamilyRowStatus>,
-): ThreadFamilySummary {
+export function familyFooterText(
+  statuses: ReadonlyArray<SidebarThreadStatus>,
+  archivedCount: number,
+): string {
   let working = 0;
   let attention = 0;
-  let settled = 0;
-  let archived = 0;
   for (const status of statuses) {
-    if (status === "working") working += 1;
+    if (status === "working" || status === "monitoring") working += 1;
     else if (status === "approval" || status === "input" || status === "failed") attention += 1;
-    else if (status === "settled") settled += 1;
-    else if (status === "archived") archived += 1;
   }
-  return { working, attention, settled, archived };
+  const parts: string[] = [];
+  if (working > 0) parts.push(`${working} working`);
+  if (attention > 0) parts.push(`${attention} need attention`);
+  if (parts.length === 0 && statuses.length > 0) parts.push("All idle");
+  if (archivedCount > 0) parts.push(`${archivedCount} archived`);
+  return parts.length === 0 ? "All idle" : parts.join(" · ");
 }

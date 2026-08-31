@@ -2593,8 +2593,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // ------------------------------------------------------------------
   // Callbacks: images
   // ------------------------------------------------------------------
+  // The choke point for every image that reaches the draft (paste and drop
+  // both land here), so the read-only check belongs here rather than at each
+  // caller: an archived thread cannot run a turn, so it takes no attachments.
   const addComposerImages = async (files: File[]) => {
-    if (!activeThreadId || files.length === 0) return;
+    if (!activeThreadId || files.length === 0 || isReadOnly) return;
     if (pendingUserInputs.length > 0) {
       toastManager.add({
         type: "error",
@@ -2829,6 +2832,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         composerEditorRef.current?.focusAt(cursor);
       },
       addDroppedFiles: (files: File[]) => {
+        if (isReadOnly) return;
         void addComposerImages(files);
         focusComposer();
       },
@@ -2863,7 +2867,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         );
       },
       addTerminalContext: (selection: TerminalContextSelection) => {
-        if (!activeThread) return;
+        if (!activeThread || isReadOnly) return;
         const snapshot = composerEditorRef.current?.readSnapshot() ?? {
           value: promptRef.current,
           cursor: composerCursor,
@@ -2939,6 +2943,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       focusComposer,
       isConnecting,
       isComposerApprovalState,
+      isReadOnly,
       pendingUserInputs.length,
       projectSelectionRequired,
       applyPromptReplacement,

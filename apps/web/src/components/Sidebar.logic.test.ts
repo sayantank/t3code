@@ -18,7 +18,6 @@ import {
   isSidebarNestedLinkClick,
   isSidebarVisibleThread,
   isTrailingDoubleClick,
-  mostUrgentChildStatus,
   orderItemsByPreferredIds,
   resolveProjectStatusIndicator,
   resolveSidebarStageBadgeLabel,
@@ -882,19 +881,6 @@ describe("buildSidebarChildRollups", () => {
     expect(
       buildSidebarChildRollups(plain, (id) => statusById.get(id) ?? null).get(ancestor),
     ).toEqual({ childCount: 2, urgentStatus: "approval" });
-  });
-});
-
-describe("mostUrgentChildStatus", () => {
-  it("reports the most urgent status, with monitoring folded into working", () => {
-    expect(mostUrgentChildStatus(["working", "approval", "failed", "input"])).toBe("failed");
-    expect(mostUrgentChildStatus(["working", "input", "approval"])).toBe("approval");
-    expect(mostUrgentChildStatus(["ready", "monitoring"])).toBe("working");
-  });
-
-  it("reports nothing when no child is active", () => {
-    expect(mostUrgentChildStatus([])).toBe(null);
-    expect(mostUrgentChildStatus(["ready", "ready"])).toBe(null);
   });
 });
 

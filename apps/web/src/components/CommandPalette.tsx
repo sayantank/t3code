@@ -1553,7 +1553,6 @@ function OpenCommandPaletteDialog(props: {
       ],
       title: "Show thread family",
       icon: <ListTreeIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "threads.toggle",
       run: async () => {
         useRightPanelStore.getState().open(routeThreadRef, "threads");
       },
