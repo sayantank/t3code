@@ -229,6 +229,103 @@ describe("environment entity projections", () => {
     expect(merged?.messages).toBe(messages);
   });
 
+  it("takes the source thread from the shell when merging detail", () => {
+    const detail = {
+      ...THREAD_SHELL,
+      environmentId: ENVIRONMENT_ID,
+      sourceThreadId: OTHER_THREAD_ID,
+      deletedAt: null,
+      messages: [],
+      proposedPlans: [],
+      activities: [],
+      checkpoints: [],
+    } satisfies OrchestrationThread & { readonly environmentId: EnvironmentId };
+    const sourceThreadId = ThreadId.make("current-source");
+    const shell = {
+      ...THREAD_SHELL,
+      environmentId: ENVIRONMENT_ID,
+      sourceThreadId,
+    };
+
+    expect(mergeEnvironmentThread(detail, shell)?.sourceThreadId).toBe(sourceThreadId);
+  });
+
+  it("preserves the family index identity across structurally identical shell snapshots", () => {
+    const harness = makeHarness();
+    const familyAtom = harness.threadShells.environmentThreadFamilyIndexAtom(ENVIRONMENT_ID);
+    const familySnapshot = {
+      ...SNAPSHOT,
+      snapshotSequence: 2,
+      threads: SNAPSHOT.threads.map((thread) =>
+        thread.id === OTHER_THREAD_ID ? { ...thread, sourceThreadId: THREAD_ID } : thread,
+      ),
+    } satisfies OrchestrationShellSnapshot;
+
+    harness.registry.set(harness.shellStateAtom, AsyncResult.success(shellState(familySnapshot)));
+    const familyIndex = harness.registry.get(familyAtom);
+    expect(familyIndex.parentById.get(OTHER_THREAD_ID)).toBe(THREAD_ID);
+
+    harness.registry.set(
+      harness.shellStateAtom,
+      AsyncResult.success(
+        shellState({
+          ...familySnapshot,
+          snapshotSequence: 3,
+          threads: familySnapshot.threads.map((thread) => ({ ...thread })),
+        }),
+      ),
+    );
+
+    expect(harness.registry.get(familyAtom)).toBe(familyIndex);
+  });
+
+  it("indexes tombstones and uses them as family connectors", () => {
+    const harness = makeHarness();
+    const tombstonesAtom = harness.threadShells.environmentThreadTombstonesAtom(ENVIRONMENT_ID);
+    const familyAtom = harness.threadShells.environmentThreadFamilyIndexAtom(ENVIRONMENT_ID);
+    const connectorId = ThreadId.make("connector");
+    const tombstone = {
+      id: connectorId,
+      projectId: PROJECT_ID,
+      sourceThreadId: THREAD_ID,
+      title: "Connector",
+      createdAt: "2026-06-01T00:00:01.000Z",
+      archivedAt: null,
+      deletedAt: "2026-06-02T00:00:00.000Z",
+    } as const;
+    const familySnapshot = {
+      ...SNAPSHOT,
+      snapshotSequence: 2,
+      threads: SNAPSHOT.threads.map((thread) =>
+        thread.id === OTHER_THREAD_ID ? { ...thread, sourceThreadId: connectorId } : thread,
+      ),
+      referencedTombstones: [tombstone],
+    } satisfies OrchestrationShellSnapshot;
+
+    harness.registry.set(harness.shellStateAtom, AsyncResult.success(shellState(familySnapshot)));
+    const tombstones = harness.registry.get(tombstonesAtom);
+    const familyIndex = harness.registry.get(familyAtom);
+
+    expect(tombstones.get(connectorId)).toBe(tombstone);
+    expect(familyIndex.connectorIds).toEqual(new Set([connectorId]));
+    expect(familyIndex.parentById.get(OTHER_THREAD_ID)).toBe(connectorId);
+    expect(familyIndex.parentById.get(connectorId)).toBe(THREAD_ID);
+
+    harness.registry.set(
+      harness.shellStateAtom,
+      AsyncResult.success(
+        shellState({
+          ...familySnapshot,
+          snapshotSequence: 3,
+          referencedTombstones: [{ ...tombstone }],
+        }),
+      ),
+    );
+
+    expect(harness.registry.get(tombstonesAtom)).toBe(tombstones);
+    expect(harness.registry.get(familyAtom)).toBe(familyIndex);
+  });
+
   it("preserves untouched project and thread identities across unrelated shell updates", () => {
     const harness = makeHarness();
     const projectRefsAtom = harness.projects.environmentProjectRefsAtom(ENVIRONMENT_ID);

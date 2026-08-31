@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   OrchestrationShellSnapshot,
   OrchestrationThreadShell,
+  OrchestrationThreadTombstone,
   ProjectId,
   ScopedProjectRef,
   ScopedThreadRef,
@@ -12,6 +13,12 @@ import { Atom } from "effect/unstable/reactivity";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { scopeThreadShell } from "./models.ts";
 import type { EnvironmentCatalogState } from "./connections.ts";
+import {
+  buildThreadFamilyIndex,
+  EMPTY_THREAD_FAMILY_INDEX,
+  type ThreadFamilyIndex,
+  threadFamilyIndexEqual,
+} from "./threadTree.ts";
 import {
   arrayElementsEqual,
   parseProjectRefCollectionKey,
@@ -24,6 +31,7 @@ import {
 const EMPTY_THREADS: ReadonlyArray<OrchestrationThreadShell> = Object.freeze([]);
 const EMPTY_SCOPED_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
 const EMPTY_THREAD_INDEX: ReadonlyMap<ThreadId, OrchestrationThreadShell> = new Map();
+const EMPTY_THREAD_TOMBSTONE_INDEX: ReadonlyMap<ThreadId, OrchestrationThreadTombstone> = new Map();
 const EMPTY_THREAD_REFS_BY_PROJECT: ReadonlyMap<
   ProjectId,
   ReadonlyArray<ScopedThreadRef>
@@ -51,6 +59,56 @@ export function createEnvironmentThreadShellAtoms(input: {
       return new Map(threads.map((thread) => [thread.id, thread] as const));
     }).pipe(Atom.withLabel(`environment-thread-index:${environmentId}`)),
   );
+
+  const environmentThreadTombstonesAtom = Atom.family((environmentId: EnvironmentId) => {
+    let previous = EMPTY_THREAD_TOMBSTONE_INDEX;
+    return Atom.make((get): ReadonlyMap<ThreadId, OrchestrationThreadTombstone> => {
+      const tombstones = get(input.snapshotAtom(environmentId))?.referencedTombstones;
+      if (tombstones === undefined || tombstones.length === 0) {
+        previous = EMPTY_THREAD_TOMBSTONE_INDEX;
+        return previous;
+      }
+
+      const next = new Map<ThreadId, OrchestrationThreadTombstone>();
+      for (const tombstone of tombstones) {
+        const prior = previous.get(tombstone.id);
+        next.set(
+          tombstone.id,
+          prior !== undefined &&
+            prior.projectId === tombstone.projectId &&
+            prior.sourceThreadId === tombstone.sourceThreadId &&
+            prior.title === tombstone.title &&
+            prior.createdAt === tombstone.createdAt &&
+            prior.archivedAt === tombstone.archivedAt &&
+            prior.deletedAt === tombstone.deletedAt
+            ? prior
+            : tombstone,
+        );
+      }
+      if (
+        previous.size === next.size &&
+        [...previous].every(([threadId, tombstone]) => next.get(threadId) === tombstone)
+      ) {
+        return previous;
+      }
+      previous = next;
+      return previous;
+    }).pipe(Atom.withLabel(`environment-thread-tombstones:${environmentId}`));
+  });
+
+  const environmentThreadFamilyIndexAtom = Atom.family((environmentId: EnvironmentId) => {
+    let previous: ThreadFamilyIndex = EMPTY_THREAD_FAMILY_INDEX;
+    return Atom.make((get) => {
+      const next = buildThreadFamilyIndex(get(environmentThreadsAtom(environmentId)), [
+        ...get(environmentThreadTombstonesAtom(environmentId)).values(),
+      ]);
+      if (threadFamilyIndexEqual(previous, next)) {
+        return previous;
+      }
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`environment-thread-family-index:${environmentId}`));
+  });
 
   const environmentThreadRefsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous: ReadonlyArray<ScopedThreadRef> = [];
@@ -175,6 +233,8 @@ export function createEnvironmentThreadShellAtoms(input: {
   return {
     environmentThreadsAtom,
     environmentThreadIndexAtom,
+    environmentThreadTombstonesAtom,
+    environmentThreadFamilyIndexAtom,
     environmentThreadRefsAtom,
     environmentThreadRefsByProjectAtom,
     threadRefsAtom,

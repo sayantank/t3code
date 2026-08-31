@@ -32,14 +32,51 @@ export function applyShellStreamEvent(
       const threads = snapshot.threads.some((t) => t.id === event.thread.id)
         ? Arr.map(snapshot.threads, (t) => (t.id === event.thread.id ? event.thread : t))
         : Arr.append(snapshot.threads, event.thread);
-      return { ...snapshot, threads, snapshotSequence: event.sequence };
-    }
-    case "thread-removed":
       return {
         ...snapshot,
-        threads: Arr.filter(snapshot.threads, (t) => t.id !== event.threadId),
+        threads,
+        ...(snapshot.referencedTombstones === undefined
+          ? {}
+          : {
+              referencedTombstones: snapshot.referencedTombstones.filter(
+                (tombstone) => tombstone.id !== event.thread.id,
+              ),
+            }),
         snapshotSequence: event.sequence,
       };
+    }
+    case "thread-removed": {
+      const removed = snapshot.threads.find((thread) => thread.id === event.threadId);
+      const threads = Arr.filter(snapshot.threads, (thread) => thread.id !== event.threadId);
+      const isReferenced = threads.some((thread) => thread.sourceThreadId === event.threadId);
+      const retained =
+        removed === undefined || !isReferenced
+          ? []
+          : [
+              {
+                id: removed.id,
+                projectId: removed.projectId,
+                sourceThreadId: removed.sourceThreadId ?? null,
+                title: removed.title,
+                createdAt: removed.createdAt,
+                archivedAt: null,
+                deletedAt: null,
+              },
+            ];
+      const referencedTombstones = [
+        ...(snapshot.referencedTombstones?.filter((tombstone) => tombstone.id !== event.threadId) ??
+          []),
+        ...retained,
+      ];
+      return {
+        ...snapshot,
+        threads,
+        ...(snapshot.referencedTombstones === undefined && referencedTombstones.length === 0
+          ? {}
+          : { referencedTombstones }),
+        snapshotSequence: event.sequence,
+      };
+    }
     default:
       return snapshot;
   }

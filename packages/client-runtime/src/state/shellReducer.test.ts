@@ -155,6 +155,31 @@ describe("applyShellStreamEvent", () => {
       expect(next.threads).toHaveLength(1);
       expect(next.threads[0]?.title).toBe("Updated Thread");
     });
+
+    it("drops a retained tombstone when its live thread returns", () => {
+      const snapshotWithTombstone: OrchestrationShellSnapshot = {
+        ...baseSnapshot,
+        referencedTombstones: [
+          {
+            id: stubThread.id,
+            projectId: stubThread.projectId,
+            sourceThreadId: null,
+            title: stubThread.title,
+            createdAt: stubThread.createdAt,
+            archivedAt: null,
+            deletedAt: null,
+          },
+        ],
+      };
+
+      const next = applyShellStreamEvent(snapshotWithTombstone, {
+        kind: "thread-upserted",
+        sequence: 5,
+        thread: stubThread,
+      });
+
+      expect(next.referencedTombstones).toEqual([]);
+    });
   });
 
   describe("thread-removed", () => {
@@ -174,6 +199,51 @@ describe("applyShellStreamEvent", () => {
 
       expect(next.threads).toHaveLength(0);
       expect(next.snapshotSequence).toBe(6);
+    });
+
+    it("retains a referenced parent as a tombstone", () => {
+      const child = {
+        ...stubThread,
+        id: ThreadId.make("thread-2"),
+        sourceThreadId: stubThread.id,
+        title: "Child Thread",
+      };
+      const snapshotWithFamily: OrchestrationShellSnapshot = {
+        ...baseSnapshot,
+        threads: [stubThread, child],
+      };
+
+      const next = applyShellStreamEvent(snapshotWithFamily, {
+        kind: "thread-removed",
+        sequence: 6,
+        threadId: stubThread.id,
+      });
+
+      expect(next.threads).toEqual([child]);
+      expect(next.referencedTombstones).toEqual([
+        {
+          id: stubThread.id,
+          projectId: stubThread.projectId,
+          sourceThreadId: null,
+          title: stubThread.title,
+          createdAt: stubThread.createdAt,
+          archivedAt: null,
+          deletedAt: null,
+        },
+      ]);
+    });
+
+    it("does not retain an unreferenced thread", () => {
+      const next = applyShellStreamEvent(
+        { ...baseSnapshot, threads: [stubThread] },
+        {
+          kind: "thread-removed",
+          sequence: 6,
+          threadId: stubThread.id,
+        },
+      );
+
+      expect(next.referencedTombstones).toBeUndefined();
     });
   });
 
