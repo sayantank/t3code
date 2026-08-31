@@ -571,10 +571,29 @@ export const OrchestrationThreadShell = Schema.Struct({
 });
 export type OrchestrationThreadShell = typeof OrchestrationThreadShell.Type;
 
+export const OrchestrationThreadTombstone = Schema.Struct({
+  id: ThreadId,
+  projectId: ProjectId,
+  sourceThreadId: Schema.NullOr(ThreadId),
+  title: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+  archivedAt: Schema.NullOr(IsoDateTime),
+  deletedAt: Schema.NullOr(IsoDateTime),
+});
+export type OrchestrationThreadTombstone = typeof OrchestrationThreadTombstone.Type;
+
 export const OrchestrationShellSnapshot = Schema.Struct({
   snapshotSequence: NonNegativeInt,
   projects: Schema.Array(OrchestrationProjectShell),
   threads: Schema.Array(OrchestrationThreadShell),
+  /**
+   * Closes `threads` under the parent relation: every ancestor of a shipped
+   * thread is either in `threads` or represented here. Optional for version
+   * skew with servers that predate `sourceThreadId`. Server tombstones set
+   * exactly one lifecycle timestamp; client-retained tombstones may set both
+   * to null when the removal reason is unavailable.
+   */
+  referencedTombstones: Schema.optional(Schema.Array(OrchestrationThreadTombstone)),
   updatedAt: IsoDateTime,
 });
 export type OrchestrationShellSnapshot = typeof OrchestrationShellSnapshot.Type;
